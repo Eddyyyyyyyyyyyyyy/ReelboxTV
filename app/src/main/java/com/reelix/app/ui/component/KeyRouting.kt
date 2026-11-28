@@ -66,6 +66,35 @@ object KeyRouting {
         else -> ChoiceAction.IGNORE
     }
 
+    /**
+     * 退出确认弹窗的按键路由：
+     * - BACK 按下先消费，抬起且非长按重复时取消弹窗
+     * - 确认键按下先消费，抬起且非长按重复时执行当前焦点按钮
+     * - 上下左右方向键全部拦截，防止焦点逃逸到背景页面
+     */
+    fun exitConfirmDialogKey(
+        isKeyDown: Boolean,
+        back: Boolean = false,
+        confirm: Boolean = false,
+        vertical: Boolean = false,
+        horizontal: Boolean = false,
+        backOwned: Boolean = false,
+        confirmOwned: Boolean = false,
+        repeatCount: Int = 0,
+    ): ChoiceAction = when {
+        back -> if (isKeyDown) ChoiceAction.CONSUME else if (backOwned && repeatCount == 0) ChoiceAction.CANCEL else ChoiceAction.CONSUME
+        confirm -> if (isKeyDown) ChoiceAction.CONSUME else if (confirmOwned && repeatCount == 0) ChoiceAction.APPLY else ChoiceAction.CONSUME
+        vertical || horizontal -> ChoiceAction.CONSUME
+        else -> ChoiceAction.IGNORE
+    }
+
+    /** 退出确认弹窗内左右切换按钮（0 = 退出应用，1 = 取消），到达边界保持不动。 */
+    fun exitConfirmDialogMove(focusedIndex: Int, left: Boolean, right: Boolean): Int = when {
+        left -> 0
+        right -> 1
+        else -> focusedIndex.coerceIn(0, 1)
+    }
+
     enum class ConfirmAction { NONE, HOLD, CLICK, LONG_CLICK }
 
     /** A matching Down owns the whole sequence; focus loss cancels its owner. */

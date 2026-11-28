@@ -1,23 +1,35 @@
 package com.reelix.app
 
 import android.os.Bundle
-import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.GenericShape
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.core.view.doOnLayout
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,10 +49,15 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.reelix.app.ui.viewmodel.OnlineViewModel
+import com.reelix.app.ui.viewmodel.PlaybackViewModel
 import com.reelix.app.data.alist.AlistClient
 import com.reelix.app.data.model.Episode
 import com.reelix.app.data.model.HomeFeed
@@ -54,9 +71,13 @@ import com.reelix.app.data.repo.LibraryRepository
 import com.reelix.app.data.image.PosterFetcher
 import com.reelix.app.ui.screen.settings.ConnectionTestResult
 import com.reelix.app.ui.screen.settings.NativeSettingsActions
+import com.reelix.app.ui.screen.settings.NativeSettingsSection
 import com.reelix.app.ui.screen.settings.NativeSettingsSession
 import com.reelix.app.ui.screen.settings.NativeSettingsSnapshot
 import com.reelix.app.ui.screen.settings.NativeSettingsView
+import com.reelix.app.ui.component.FocusLevel
+import com.reelix.app.ui.component.FocusableSurface
+import com.reelix.app.ui.screen.home.hasAnyMediaSourceConfigured
 import com.reelix.app.data.web.PhoneFillServer
 import com.reelix.app.data.web.FillField
 import com.reelix.app.data.web.ServerField
@@ -192,6 +213,13 @@ private fun applySubscriptionAction(
 }
 
 class MainActivity : ComponentActivity() {
+    private val onlineViewModel: OnlineViewModel by lazy {
+        ViewModelProvider(this)[OnlineViewModel::class.java]
+    }
+    private val playbackViewModel: PlaybackViewModel by lazy {
+        ViewModelProvider(this)[PlaybackViewModel::class.java]
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // ★ 顺序修正（2026-11-06）：必须在 super.onCreate 之后调。
@@ -201,7 +229,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             ReelboxTheme {
                 RxProvideTextSelection {
-                    ReelboxRoot()
+                    ReelboxRoot(
+                        onlineVm = onlineViewModel,
+                        playbackVm = playbackViewModel,
+                    )
                 }
             }
         }
@@ -219,16 +250,33 @@ class MainActivity : ComponentActivity() {
  * 等 UI 定型再换。
  */
 @Composable
-private fun ReelboxRoot() {
+private fun ReelboxRoot(
+    onlineVm: OnlineViewModel,
+    playbackVm: PlaybackViewModel,
+) {
     val context = LocalContext.current
 
     val scope = rememberCoroutineScope()
 
+    val onlineBrowseState by onlineVm.browse.collectAsStateWithLifecycle()
+    val onlineSearch by onlineVm.search.collectAsStateWithLifecycle()
+    val onlineDetailState by onlineVm.onlineDetail.collectAsStateWithLifecycle()
+    val playResolveState by playbackVm.resolveState.collectAsStateWithLifecycle()
+
+    val cachedSiteKeys = onlineBrowseState.cachedSiteKeys
+    val onlineDetail = onlineDetailState.detail
+    val onlineDetailLoading = onlineDetailState.loading
+    val onlineSiteIndex = onlineBrowseState.siteIndex
+    val onlineSiteKey = onlineBrowseState.siteKey
+    val onlineHome = onlineBrowseState.home
+    val onlineCategory = onlineBrowseState.category
+    val onlineLoading = onlineBrowseState.loading
+    val onlineCategoryLoading = onlineBrowseState.categoryLoading
+    val onlineContentLoading = onlineBrowseState.contentLoading
+    val onlineError = onlineBrowseState.error
+    val onlineCategoryId = onlineBrowseState.categoryId
+
     var dest by remember { mutableStateOf(TopDest.HOME) }
-    var cachedSiteKeys by remember {
-        mutableStateOf<List<OnlineSiteSnapshot>>(emptyList())
-    }
-    var onlineStateSawReady by remember { mutableStateOf(false) }
     var detailItem by remember { mutableStateOf<MediaItem?>(null) }
     var detailSource by remember { mutableStateOf<DetailSource?>(null) }
     var playing by remember { mutableStateOf<PlayingTarget?>(null) }
@@ -240,37 +288,6 @@ private fun ReelboxRoot() {
     // 清除授权后递增，强制设置页重新读取已配置集合。
     var panAuthTick by remember { mutableIntStateOf(0) }
 
-    // 播放解析失败原因（网盘未登录时最常见的反馈）
-    var playResolveError by remember { mutableStateOf<String?>(null) }
-    // ★ 解析阶段 + 起始时间（2026-11-07）。
-    //
-    //   播放页靠这两个值显示"卡在哪一步、等了多久"：解析链里 WebView 嗅探
-    //   可能跑 3~15 秒，只给一个 spinner 的话用户分不清"在解析"和"已卡死"。
-    var resolveStage by remember { mutableStateOf<String?>(null) }
-    var resolveStartedAt by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
-
-    // 在线搜索状态
-    var onlineSearch by remember { mutableStateOf(OnlineSearchUiState()) }
-
-    // 在线源详情（异步从 jar 拉，拿到后覆盖占位）
-    var onlineDetail by remember { mutableStateOf<MediaDetail?>(null) }
-    var onlineDetailLoading by remember { mutableStateOf(false) }
-    // 详情缓存来自上一轮，线路/选集先显示；网络失败时保留它们。
-    var onlineDetailFromCache by remember { mutableStateOf(false) }
-
-    // ---- 在线源浏览状态 ----
-    // -1 = 尚未从缓存取到选择；不要用写着 7 的初始值碰运气。
-    var onlineSiteIndex by remember { mutableIntStateOf(-1) }
-    var onlineSiteKey by remember { mutableStateOf("") }
-    var onlineHome by remember { mutableStateOf<HomeContent?>(null) }
-    var onlineCategory by remember { mutableStateOf<CategoryContent?>(null) }
-    var onlineCategorySiteKey by remember { mutableStateOf("") }
-    var onlineLoading by remember { mutableStateOf(false) }
-    var onlineCategoryLoading by remember { mutableStateOf(false) }
-    var onlineContentLoading by remember { mutableStateOf(false) }
-    var onlineFromCache by remember { mutableStateOf(false) }
-    var onlineError by remember { mutableStateOf<String?>(null) }
-    var onlineCategoryId by remember { mutableStateOf<String?>(null) }
     // 在线海报墙的焦点位置。详情页会把在线页移出组合，所以必须由 Activity 这一层持有。
     //
     // ★ 刻意不用 mutableStateOf：焦点每移动一格都写 State 会让整个页面重组一次，
@@ -280,7 +297,6 @@ private fun ReelboxRoot() {
     val onlineBrowse = remember { mutableMapOf<String, com.reelix.app.ui.component.PosterGridMemory>() }
     var restoreOnlinePosterFocus by remember { mutableStateOf(false) }
     var onlineViewRef by remember { mutableStateOf<OnlineView?>(null) }
-    var onlineCacheTick by remember { mutableIntStateOf(0) }
 
     // 主界面改成 View 后，焦点下标必须由 Activity 持有：
     // 详情页会把当前页移出组合，页面内部的 remember 活不到返回那一刻。
@@ -345,27 +361,17 @@ private fun ReelboxRoot() {
     }
 
     val heroFocus = remember { FocusRequester() }
-    // 冷启动的默认焦点是导航栏“首页”。请求只发一次，避免之后
-    // 从设置/详情返回时又被拉回导航栏。
     var topBarInitialFocusPending by remember { mutableStateOf(true) }
-    LaunchedEffect(topBarInitialFocusPending, topBarViewRef, showSettings, showPanLogin, showPanAuth, detailItem, playing) {
-        if (!topBarInitialFocusPending || showSettings || showPanLogin || showPanAuth || detailItem != null || playing != null) return@LaunchedEffect
-        val view = topBarViewRef ?: return@LaunchedEffect
-        view.doOnLayout {
-            view.post {
-                val eligible = topBarViewRef === view && view.isAttachedToWindow && topBarInitialFocusPending &&
-                    !showSettings && !showPanLogin && !showPanAuth && detailItem == null && playing == null
-                val ok = eligible && view.focusHome()
-                if (ok) topBarInitialFocusPending = false
-            }
-        }
-    }
-    var lastBackAt by remember { mutableLongStateOf(0L) }
+    var showExitConfirm by remember { mutableStateOf(false) }
+    var exitReturnToTopBar by remember { mutableStateOf(false) }
+    var exitReturnFocusView by remember { mutableStateOf<android.view.View?>(null) }
+    val hostRootView = LocalView.current
 
-    // 任何一级页面或覆盖层变化都重新计时，避免在别处按过 BACK 后
-    // 回到根页面被一次误触直接退出。
+    // 任何一级页面或覆盖层变化都关闭退出确认弹窗，避免状态残留。
     LaunchedEffect(dest, showSettings, showPanLogin, showPanAuth, detailItem, playing) {
-        lastBackAt = 0L
+        showExitConfirm = false
+        homeViewRef?.freezeFocusReset = false
+        exitReturnFocusView = null
     }
     // 2026-11-09：演示数据（MockData 的 9 部假电影）已移除。
     // 这里原本是 `remember { buildMockFeed() }`，无条件创建一份假 HomeFeed，
@@ -406,7 +412,7 @@ private fun ReelboxRoot() {
                     active = item.url == s.tvboxConfigUrl,
                 )
             },
-            groups = listOf(
+            groups = listOfNotNull(
                 ServerGroup(
                     key = "library",
                     title = "片库连接",
@@ -431,17 +437,19 @@ private fun ReelboxRoot() {
                     hint = "可保存多条 TVBox 订阅；设为当前或新增后电视会加载对应配置。",
                     fields = emptyList(),
                 ),
-                ServerGroup(
-                    key = "tmdb",
-                    title = "海报与资料",
-                    hint = "这里编辑 API Key 和渠道地址；启用、语言、优先顺序及连接测试仍在电视端设置。",
-                    fields = listOf(
-                        serverField("tmdbApiKey", "API Key (v3)", s.tmdbApiKey, "32 位十六进制", secret = true),
-                        serverField("streamxUrl", "Streamx 地址", artworkChannelUrl("STREAMX"), artworkChannelDefault("STREAMX")),
-                        serverField("tvmazeUrl", "TVmaze 地址", artworkChannelUrl("TVMAZE"), artworkChannelDefault("TVMAZE")),
-                        serverField("doubanUrl", "豆瓣地址", artworkChannelUrl("DOUBAN"), artworkChannelDefault("DOUBAN")),
-                    ),
-                ),
+                if (!BuildConfig.PUBLIC_BUILD) {
+                    ServerGroup(
+                        key = "tmdb",
+                        title = "海报与资料",
+                        hint = "这里编辑 API Key 和渠道地址；启用、语言、优先顺序及连接测试仍在电视端设置。",
+                        fields = listOf(
+                            serverField("tmdbApiKey", "API Key (v3)", s.tmdbApiKey, "32 位十六进制", secret = true),
+                            serverField("streamxUrl", "Streamx 地址", artworkChannelUrl("STREAMX"), artworkChannelDefault("STREAMX")),
+                            serverField("tvmazeUrl", "TVmaze 地址", artworkChannelUrl("TVMAZE"), artworkChannelDefault("TVMAZE")),
+                            serverField("doubanUrl", "豆瓣地址", artworkChannelUrl("DOUBAN"), artworkChannelDefault("DOUBAN")),
+                        ),
+                    )
+                } else null,
             ),
         )
     }
@@ -463,7 +471,7 @@ private fun ReelboxRoot() {
                     embyPass = values["embyPass"] ?: s.embyPass,
                 )
                 "subscriptions" -> applySubscriptionAction(s, values)
-                "tmdb" -> {
+                "tmdb" -> if (BuildConfig.PUBLIC_BUILD) s else {
                     val nextKey = values["tmdbApiKey"]?.trim() ?: s.tmdbApiKey
                     if (nextKey != s.tmdbApiKey) com.reelix.app.data.tmdb.TmdbClient.clearCache()
                     val urls = mapOf(
@@ -638,11 +646,9 @@ private fun ReelboxRoot() {
         com.reelix.app.ui.screen.library.LibraryDialogs.directories(context, libraryRepo, settings.alistScanRoot.ifBlank { "/" })
     })
 
-    // ---- 在线源（TVBox jar） ----
-    val onlineCache = remember { OnlineCache(OnlineCacheStore(context)) }
-    // ★ 必须与页面共用同一份 OnlineCache。各自 new 一份时，一侧先把磁盘读进内存、
-    //   另一侧再写盘，会拿到不完整的内存目录；首页快照也可能被清掉。
-    val sourceManager = remember { SourceManager(context, onlineCache) }
+    // ---- 在线源（TVBox jar，由 OnlineViewModel 持有单一实例） ----
+    val onlineCache = onlineVm.onlineCache
+    val sourceManager = onlineVm.sourceManager
     val sourceState by sourceManager.state.collectAsStateWithLifecycle()
     val libraryArtworkLoader = remember(context) { com.reelix.app.data.image.LibraryArtworkLoader(context) }
     val artworkTaskStatus by libraryArtworkLoader.batchStatus.collectAsStateWithLifecycle()
@@ -695,9 +701,7 @@ private fun ReelboxRoot() {
                 onOnlineApplied = { identity ->
                     val updated = libraryRepo.effectiveArtwork(item)
                     detailItem = updated
-                    onlineDetail = onlineDetail?.let { detail ->
-                        detail.copy(item = libraryRepo.effectiveArtwork(detail.item))
-                    }
+                    onlineVm.refreshDetailArtwork { detailItem -> libraryRepo.effectiveArtwork(detailItem) }
                     // 有作品身份才按新作品重取资料；没有身份就只换图，
                     // 绝不再拿旧片名去猜一份“资料”。
                     if (identity != null) {
@@ -731,71 +735,10 @@ private fun ReelboxRoot() {
         catch (e: Exception) { android.util.Log.w("LibraryArtwork", "Automatic artwork deferred", e) }
         finally { libraryArtworkProgress = null }
     }
-    // 重启时先恢复“最后选的源”的选择态；站点目录由 SourceManager 自己复用本机配置。
-    // Read the snapshot before the first online page; not inside a child page's effect.
-    LaunchedEffect(Unit) {
-        // ★ 缓存文件约 100KB，读取 + JSON 解码必须离开主线程。
-        //   以前直接在主线程跑，启动后第一段可见卡顿就是它。
-        val loaded = withContext(Dispatchers.IO) { onlineCache.load() }
-        if (!loaded) {
-            // A previous empty write or corrupt file must not force the user to clear app data.
-            withContext(Dispatchers.IO) { onlineCache.invalidateCorruptCache() }
-        }
-        sourceManager.restoreSitesCache()
-        cachedSiteKeys = onlineCache.cachedSites().orEmpty()
-        // Only a selected site is remembered; there is no separate settings "default source".
-        val remembered = onlineCache.cachedSelectedSiteKey()
-        if (remembered.isNotBlank()) {
-            val cachedIndex = cachedSiteKeys.indexOfFirst { it.key == remembered }
-            if (cachedIndex >= 0) onlineSiteIndex = cachedIndex
-            onlineSiteKey = remembered
-            val rememberedCategory = onlineCache.cachedSelectedCategoryId()
-            if (rememberedCategory.isNotBlank()) {
-                onlineCategoryId = rememberedCategory
-                onlineCategory = onlineCache.cachedCategory(remembered, rememberedCategory)?.data
-                onlineCategorySiteKey = remembered
-            }
-        }
-        if (onlineSiteIndex < 0 && cachedSiteKeys.isNotEmpty()) {
-            onlineSiteIndex = 0
-            onlineSiteKey = cachedSiteKeys.first().key
-        }
-        onlineCacheTick++
-    }
-
-    LaunchedEffect(sourceState, onlineCacheTick) {
-        val loaded = (sourceState as? SourceManager.State.Ready)?.sites.orEmpty()
-        if (loaded.isNotEmpty()) {
-            cachedSiteKeys = loaded.map { entry ->
-                OnlineSiteSnapshot(
-                    key = entry.site.key,
-                    name = entry.site.name,
-                    type = entry.site.type,
-                    api = entry.site.api,
-                    ext = entry.site.ext,
-                    searchable = entry.site.searchable,
-                    fromJar = entry.fromJar,
-                )
-            }
-        }
+    // 订阅就绪后由 OnlineViewModel 平滑切换缓存站点 → 实时站点。
+    LaunchedEffect(sourceState) {
         val ready = sourceState as? SourceManager.State.Ready ?: return@LaunchedEffect
-        if (onlineStateSawReady) return@LaunchedEffect
-        onlineStateSawReady = true
-        // One transition from cached descriptors to live spiders, without a spinner.
-        val remembered = onlineCache.cachedSelectedSiteKey()
-        val rememberedIndex = remembered
-            .takeIf { it.isNotBlank() }
-            ?.let { key -> ready.sites.indexOfFirst { it.site.key == key } } ?: -1
-        if (rememberedIndex >= 0) {
-            onlineSiteIndex = rememberedIndex
-            onlineSiteKey = remembered
-            onlineCache.putSites(cachedSiteKeys, selectedKey = remembered)
-        } else {
-            // Remembered site disappeared (or none remembered): first usable site.
-            onlineSiteIndex = 0
-            onlineSiteKey = ready.sites.firstOrNull()?.site?.key.orEmpty()
-        }
-        onlineCacheTick++
+        onlineVm.onSourceReady(ready.sites)
     }
     // 站点实测结果：加载完自动探一遍，让用户知道哪些源真的能用
     var probeResults by remember { mutableStateOf<List<SourceProbe.Result>>(emptyList()) }
@@ -864,6 +807,64 @@ private fun ReelboxRoot() {
     }
     val historyFlow by observedHistory.collectAsStateWithLifecycle(initialValue = null)
     val history = historyFlow ?: historySnapshot.orEmpty()
+
+    // 冷启动的默认焦点：首次未配置任何片源且无历史时，直接聚焦首页扫码引导的「我已填写，刷新开始」；
+    // 否则默认聚焦顶部导航栏「首页」。请求只发一次，避免之后从设置/详情返回时又被拉回。
+    LaunchedEffect(
+        topBarInitialFocusPending,
+        topBarViewRef,
+        homeViewRef,
+        firstHistoryReady,
+        history.size,
+        settings.tvboxConfigUrl,
+        settings.alistEnabled,
+        settings.alistUrl,
+        settings.webdavEnabled,
+        settings.webdavUrl,
+        settings.embyEnabled,
+        settings.embyUrl,
+        dest,
+        showSettings,
+        showPanLogin,
+        showPanAuth,
+        detailItem,
+        playing,
+    ) {
+        if (!topBarInitialFocusPending || showSettings || showPanLogin || showPanAuth || detailItem != null || playing != null) return@LaunchedEffect
+        val configured = hasAnyMediaSourceConfigured(
+            tvboxConfigUrl = settings.tvboxConfigUrl,
+            alistEnabled = settings.alistEnabled,
+            alistUrl = settings.alistUrl,
+            webdavEnabled = settings.webdavEnabled,
+            webdavUrl = settings.webdavUrl,
+            embyEnabled = settings.embyEnabled,
+            embyUrl = settings.embyUrl,
+            onlineSiteCount = sourceManager.sites().size,
+        )
+        if (!configured && !firstHistoryReady) return@LaunchedEffect
+        if (!configured && history.isEmpty() && dest == TopDest.HOME) {
+            val view = homeViewRef ?: return@LaunchedEffect
+            view.doOnLayout {
+                view.post {
+                    val eligible = homeViewRef === view && view.isAttachedToWindow && topBarInitialFocusPending &&
+                        !showSettings && !showPanLogin && !showPanAuth && detailItem == null && playing == null
+                    if (eligible && view.focusFirst()) {
+                        topBarInitialFocusPending = false
+                    }
+                }
+            }
+            return@LaunchedEffect
+        }
+        val view = topBarViewRef ?: return@LaunchedEffect
+        view.doOnLayout {
+            view.post {
+                val eligible = topBarViewRef === view && view.isAttachedToWindow && topBarInitialFocusPending &&
+                    !showSettings && !showPanLogin && !showPanAuth && detailItem == null && playing == null
+                val ok = eligible && view.focusHome()
+                if (ok) topBarInitialFocusPending = false
+            }
+        }
+    }
 
     // ---- 海报缓存：每天一次，在「App 进入后台」时清掉 7 天没看过的图 ----
     //
@@ -974,226 +975,19 @@ private fun ReelboxRoot() {
         runCatching { progressRepo.purgeOld() }
     }
 
-    var loadedTvboxUrl by remember { mutableStateOf("") }
-
-    /**
-     * 启动时自动加载订阅 —— 不用每次手动点「加载订阅源」。
-     *
-     * 触发条件：
-     *  - 配置里填了订阅地址
-     *  - 当前还没加载过（Idle）
-     *
-     * 注意 `loadFromUrl` 要 ~15 秒（加固 jar 解密 guard），
-     * 所以放后台跑，不阻塞任何 UI。
-     */
+    /** 启动时自动加载订阅 —— 由 OnlineViewModel 负责去重与缓存恢复。 */
     LaunchedEffect(settings.tvboxConfigUrl) {
-        val url = settings.tvboxConfigUrl
-        if (url.isBlank()) return@LaunchedEffect
-
-        val firstLoad = loadedTvboxUrl.isBlank()
-        val changed = url != loadedTvboxUrl
-        loadedTvboxUrl = url
-
-        // 地址没变且已经有站点：不要重复初始化加固 jar。
-        if (!firstLoad && !changed && sourceState !is SourceManager.State.Idle) {
-            return@LaunchedEffect
-        }
-
-        // Restore the last subscription instantly; no network request or site
-        // probe runs while the first online page is being shown.
-        // ★ 本机订阅已经完整保存了站点与 spider 配置；解析成功就不再立刻
-        //   重复解析同一份 JSON。否则加固 jar 会被绑定两次，启动白白多等一轮。
-        // ★ 只有首次加载且缓存来源就是当前地址时才用缓存；
-        //   用户改了订阅地址必须重新拉新配置。
-        if (firstLoad) {
-            val usedCache = sourceManager.loadCachedConfigWithoutNetwork()
-            if (usedCache && onlineCache.cachedSubscriptionSource() == url) {
-                return@LaunchedEffect
-            }
-        }
-        sourceManager.loadFromUrl(url)
+        onlineVm.loadSubscription(settings.tvboxConfigUrl, sourceState)
     }
 
-    // 在线源加载用独立 scope，不绑 composition。首页刷新与分类刷新各用独立 job，
-    // 避免“上一个分类还没返回，新分类就排队”的额外等待。
-    val onlineScope = rememberCoroutineScope()
-    var onlineHomeJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    var onlineHomeJobSiteKey by remember { mutableStateOf("") }
-    var onlineCategoryJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    // Network payloads already fetched in this process, so returning to a tab reuses them.
-    val onlineHomeFetchedSites = remember { mutableSetOf<String>() }
-    val onlineCategoryFetched = remember { mutableSetOf<String>() }
-    // An explicit cache tick (site reload) must bypass the reuse sets.
-    var onlineCacheTickSeen by remember { mutableIntStateOf(onlineCacheTick) }
-    var onlineCategoryTickSeen by remember { mutableIntStateOf(onlineCacheTick) }
-
-    LaunchedEffect(dest, onlineSiteKey, sourceState, onlineCacheTick) {
+    LaunchedEffect(dest, onlineSiteKey, sourceState, onlineBrowseState.cacheTick) {
         if (dest != TopDest.ONLINE) return@LaunchedEffect
-        val forced = onlineCacheTick != onlineCacheTickSeen
-        if (forced) {
-            onlineCacheTickSeen = onlineCacheTick
-            onlineHomeFetchedSites.clear()
-            onlineCategoryFetched.clear()
-        }
-        // 缓存站点顺序和真实站点顺序不一定相同；index 只在列表内部使用，
-        // 跨到 SourceManager 时必须换成 stable key。
-        val siteKey = onlineSiteKey.ifBlank {
-            cachedSiteKeys.getOrNull(onlineSiteIndex.coerceAtLeast(0))?.key.orEmpty()
-        }
-        if (onlineSiteKey.isBlank() && siteKey.isNotBlank()) onlineSiteKey = siteKey
-        if (siteKey.isBlank()) return@LaunchedEffect
-        // Top-level restore already loaded the snapshot; no disk retry on this UI frame.
-
-        // ---- 第一步：先使用磁盘中的上一份快照，不显示加载遮罩 ----
-        val cachedHome = onlineCache.cachedHomeFor(siteKey)
-        // Only content explicitly stored for this exact site counts as a first paint.
-        if (cachedHome != null) {
-            onlineHome = cachedHome.data
-            onlineFromCache = true
-            onlineLoading = false
-            // 选择态一定来自这个快照：过期/主站的 categoryId 不能拿来展示。
-            val storedCategory = onlineCategoryId
-                ?.takeIf { id -> cachedHome.data.categories.any { it.id == id } }
-                ?: cachedHome.data.categories.firstOrNull()?.id
-            if (storedCategory != null) {
-                onlineCategoryId = storedCategory
-                onlineCategory = onlineCache.cachedCategory(siteKey, storedCategory)?.data
-                onlineCategorySiteKey = siteKey
-            }
-        } else if (onlineHome?.recommendations.isNullOrEmpty()) {
-            onlineLoading = true
-        }
-        onlineError = null
-
-        // ★ 关键性能边界：磁盘快照阶段绝不初始化 jar。
-        //   快照已经先出现；如果站点目录尚未恢复，下次 Ready 会重新进入这里。
-        // ★ 必须按 key 找真实站点，不能拿“缓存站点下标”去索引实际站点表：
-        //   两者顺序不同时，会把 A 站点的位置指向 B 站点，或者像 01:10 版本
-        //   那样一直用快照里的 spider=null，导致快照显示后永远不发首页请求。
-        val spider = sourceManager.find(siteKey)?.spider
-        if (spider == null) {
-            // There is genuinely no first paint, so keep the loader visible;
-            // a cache-backed first paint must not show a spinner.
-            if (onlineHome?.recommendations.isNullOrEmpty()) onlineLoading = true
-            return@LaunchedEffect
-        }
-        // Returning to the tab reuses the payload fetched earlier in this process.
-        if (!forced && siteKey in onlineHomeFetchedSites && !onlineHome?.recommendations.isNullOrEmpty()) {
-            onlineCategoryLoading = false
-            onlineLoading = false
-            onlineFromCache = onlineFromCache || cachedHome != null
-            return@LaunchedEffect
-        }
-        // 同一个站点只允许一条首页/分类请求。siteKey 变化时才替换，
-        // Ready 状态再次发射不能取消刚开始的请求。
-        if (onlineHomeJob?.isActive == true && onlineHomeJobSiteKey == siteKey) return@LaunchedEffect
-        onlineCategoryLoading = onlineHome != null
-
-        val job = onlineScope.launch {
-            // 只有换站时才取消上一条请求。启动时 Ready 会重进本 effect，
-            // 之前的写法会在新请求刚发出时把它取消，导致玩偶一直“加载中”。
-            // Any failure (including site init) hands control back to the UI.
-            try {
-                // ---- 第二步：分类/推荐和分类内容分别刷新，互不阻塞 ----
-                var home = onlineHome
-                if (home == null) {
-                    onlineCategoryLoading = true
-                    val started = System.currentTimeMillis()
-                    home = runCatching { spider.home() }.getOrElse {
-                        android.util.Log.e("OnlineLoad", "home failed site=$siteKey in ${System.currentTimeMillis() - started}ms: ${it.message}", it)
-                        onlineError = it.message ?: "加载失败"
-                        onlineCategoryLoading = false
-                        onlineLoading = false
-                        return@launch
-                    }
-                    android.util.Log.i("OnlineLoad", "home site=$siteKey in ${System.currentTimeMillis() - started}ms size=${home.recommendations.size}")
-                    onlineHome = home
-                    onlineHomeFetchedSites += siteKey
-                    withContext(Dispatchers.IO) { onlineCache.putHomeForSite(siteKey, home) }
-                } else {
-                    onlineCategoryLoading = true
-                    runCatching { spider.home() }.onSuccess { fresh ->
-                        if (fresh.categories.isNotEmpty() || fresh.recommendations.isNotEmpty()) {
-                            onlineHome = fresh
-                            onlineHomeFetchedSites += siteKey
-                            withContext(Dispatchers.IO) { onlineCache.putHomeForSite(siteKey, fresh) }
-                        }
-                    }.onFailure {
-                        android.util.Log.w("OnlineCache", "首页刷新失败，保留快照: ${it.message}")
-                    }
-                    onlineCategoryLoading = false
-                }
-
-                if (onlineCategoryId == null ||
-                    onlineHome?.categories?.none { it.id == onlineCategoryId } == true
-                ) {
-                    val catId = home.categories.firstOrNull()?.id
-                    if (catId != null) onlineCategoryId = catId
-                }
-                onlineLoading = false
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                onlineError = onlineError ?: (e.message ?: "加载失败")
-            } finally {
-                onlineCategoryLoading = false
-                onlineContentLoading = false
-                onlineLoading = false
-            }
-        }
-        onlineHomeJob = job
-        onlineHomeJobSiteKey = siteKey
+        onlineVm.loadHome(sourceState)
     }
 
-    LaunchedEffect(dest, onlineSiteKey, onlineCategoryId, sourceState, onlineCacheTick) {
-                if (dest != TopDest.ONLINE) return@LaunchedEffect
-                // No selected category means the grid is the home recommendation.
-                // Do not request the first category and cover its cached posters.
-                val catId = onlineCategoryId ?: return@LaunchedEffect
-        val siteKey = onlineSiteKey.ifBlank {
-            cachedSiteKeys.getOrNull(onlineSiteIndex.coerceAtLeast(0))?.key.orEmpty()
-        }
-        if (siteKey.isBlank()) return@LaunchedEffect
-        val categoryKey = "$siteKey|$catId"
-        val categoryCached = onlineCache.cachedCategory(siteKey, catId)
-        val categoryForced = onlineCacheTick != onlineCategoryTickSeen
-        if (categoryForced) onlineCategoryTickSeen = onlineCacheTick
-        if (!categoryForced && categoryKey in onlineCategoryFetched) {
-            categoryCached?.let { onlineCategory = it.data }
-            onlineContentLoading = false
-            return@LaunchedEffect
-        }
-
-        val cached = categoryCached
-        if (cached != null) {
-            onlineCategory = cached.data
-            onlineFromCache = true
-            onlineContentLoading = false
-        } else {
-            onlineContentLoading = true
-        }
-
-        val spider = sourceManager.find(siteKey)?.spider ?: return@LaunchedEffect
-        onlineCategoryJob?.cancel()
-        onlineCategoryJob = onlineScope.launch {
-            try {
-                // Disk snapshots are written off the main path: 72 posters of JSON
-                // must not delay the frame that shows the new category.
-                val fresh = runCatching { spider.category(catId) }.getOrNull()
-                if (fresh != null && fresh.items.isNotEmpty()) {
-                    onlineCategoryFetched += categoryKey
-                    withContext(Dispatchers.IO) { onlineCache.putCategory(siteKey, catId, fresh) }
-                }
-                // A stale response for a category the user already left must not replace the grid.
-                if (fresh != null && onlineCategoryId == catId) onlineCategory = fresh
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                android.util.Log.w("OnlineCache", "分类刷新失败，保留快照: ${e.message}")
-            } finally {
-                onlineContentLoading = false
-            }
-        }
+    LaunchedEffect(dest, onlineSiteKey, onlineCategoryId, sourceState, onlineBrowseState.cacheTick) {
+        if (dest != TopDest.ONLINE) return@LaunchedEffect
+        onlineVm.loadCategory()
     }
 
     BackHandler(enabled = showSettings && !showPanAuth && !showPanLogin) {
@@ -1210,6 +1004,7 @@ private fun ReelboxRoot() {
             // 兜底路径同样要置恢复标记，否则返回后焦点会留在顶部播放键。
             playing != null -> {
                 playing = null
+                playbackVm.resetResolveState()
                 if (detailItem != null) restoreDetailEpisodeFocus = true
             }
             detailItem != null -> {
@@ -1224,35 +1019,37 @@ private fun ReelboxRoot() {
                 detailOrigin = null
                 detailItem = null
                 detailSource = null
-                onlineDetail = null
-                onlineDetailFromCache = false
+                onlineVm.clearOnlineDetail()
             }
         }
     }
 
     // 一级页面（首页/在线/片库/搜索）没有可退的上级页面：
-    // 第一次 BACK 只提示，2 秒内再次 BACK 才退出，避免误触。
+    // 按 BACK 弹出轻量退出确认弹窗（默认聚焦「退出应用」，再按一次 BACK 取消）。
     val atRootPage = playing == null && detailItem == null &&
         !showSettings && !showPanLogin && !showPanAuth
-    BackHandler(enabled = atRootPage) {
+    BackHandler(enabled = atRootPage && !showExitConfirm) {
         if (dest == TopDest.HOME && homeViewRef?.handleBack() == true) {
-            lastBackAt = 0L
             return@BackHandler
         }
         if (dest == TopDest.SEARCH && searchViewRef?.handleBack() == true) {
             return@BackHandler
         }
-        val now = SystemClock.uptimeMillis()
-        if (KeyRouting.shouldExitOnSecondBack(lastBackAt, now, EXIT_WINDOW_MS)) {
-            (context as? android.app.Activity)?.finish()
-        } else {
-            lastBackAt = now
-            Toast.makeText(
-                context,
-                context.getString(R.string.press_back_again_to_exit),
-                Toast.LENGTH_SHORT,
-            ).show()
+        exitReturnToTopBar = topBarViewRef?.hasFocus() == true
+        exitReturnFocusView = if (exitReturnToTopBar) null else hostRootView.findFocus()
+        if (!exitReturnToTopBar) {
+            when (dest) {
+                TopDest.HOME -> {
+                    homePosterIndex[0] = homeViewRef?.saveFocusIndex() ?: 0
+                    homeReturnRegion = homeViewRef?.focusRegion() ?: "hero"
+                }
+                TopDest.LIBRARY -> libraryPosterIndex[0] = libraryViewRef?.saveFocusIndex() ?: 0
+                TopDest.ONLINE -> onlinePosterIndex[0] = onlineViewRef?.saveFocusIndex() ?: 0
+                TopDest.SEARCH -> searchPosterIndex[0] = searchViewRef?.saveFocusIndex() ?: 0
+            }
         }
+        homeViewRef?.freezeFocusReset = true
+        showExitConfirm = true
     }
 
     suspend fun evictUnusedHistoryArtwork(posterUrl: String?, backdropUrl: String?, title: String?) {
@@ -1426,208 +1223,26 @@ private fun ReelboxRoot() {
                     initialEpisodeIndex = target.episodeIndex,
                     onBack = {
                         playing = null
+                        playbackVm.resetResolveState()
                         restoreDetailEpisodeFocus = true
                     },
                     // 需要直链时回调（alist 的 raw_url 有签名，必须现取）
-                    // 解析播放地址：按来源分流
-                    // - 片库：走 alist 取带签名的直链
-                    // - 在线源：调 jar 的 playerContent(flag, id) 拿真实地址
-                    resolveEpisode = resolve@{ ep ->
-                        playResolveError = null
-                        val srcKey = target.detail.item.sourceKey
-                        val onlineSites = (sourceState as? SourceManager.State.Ready)?.sites.orEmpty()
-                        val onlineSpider = onlineSites.firstOrNull { it.site.key == srcKey }?.spider
-
-                        if (onlineSpider != null) {
-                            val cacheKey = PlayResolutionCache.key(srcKey, ep.flag, ep.playId)
-                            val remembered = PlayResolutionCache.get(cacheKey)
-                            if (remembered != null) {
-                                android.util.Log.i("PLAYTRACE", "播放解析命中短期缓存: $cacheKey")
-                                return@resolve ep.copy(
-                                    url = remembered.url,
-                                    headers = remembered.headers,
-                                )
-                            }
-                            // ★ 解析开始：记录起点 + 第一个阶段。
-                            //   播放页会显示「阶段 · 已等待 X.X 秒」，超过 10 秒给结论。
-                            resolveStartedAt = System.currentTimeMillis()
-                            resolveStage = "正在向源站请求播放地址"
-                            // ★ 统一前缀 PLAYTRACE：开机后一条 logcat | grep PLAYTRACE
-                            //   就能看到解析链每一步，不用逐条翻日志。
-                            android.util.Log.i(
-                                "PLAYTRACE",
-                                "开始 srcKey=$srcKey flag=${ep.flag} playId=${ep.playId.take(120)}"
-                            )
-                            android.util.Log.i(
-                                "Reelbox",
-                                "播放解析[在线]: srcKey=$srcKey flag=${ep.flag} id=${ep.playId}"
-                            )
-                            val res = try {
-                                onlineSpider.resolvePlayUrl(ep.flag, ep.playId)
-                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                throw cancelled
-                            } catch (failure: Exception) {
-                                playResolveError = failure.message
-                                null
-                            }
-                            android.util.Log.i(
-                                "PLAYTRACE",
-                                "playerContent -> url=${res?.url?.take(150) ?: "null"} " +
-                                    "direct=${res?.direct} parser=${res?.parserName} msg=${res?.msg}"
-                            )
-                            android.util.Log.i(
-                                "Reelbox",
-                                "播放解析结果: url=${res?.url?.take(100)} direct=${res?.direct}"
-                            )
-                            // ── 播放解析链 ─────────────────────────────
-                            // ① jar 直接给媒体地址           → 用（最快）
-                            // ② jar 给的是页面地址           → WebView 嗅探
-                            // ③ jar 给的是网盘分享页         → 直接报"要登录"
-                            // ④ jar 什么都没给（带 msg）     → 把 msg 上屏
-                            // ─────────────────────────────────────────
-                            if (res == null || res.url.isBlank()) {
-                                PlayResolutionCache.remove(cacheKey)
-                                android.util.Log.w(
-                                    "PLAYTRACE",
-                                    "无地址，msg=${res?.msg ?: "null"}"
-                                )
-                                playResolveError = res?.msg ?: playResolveError
-                                    ?: "源没有返回播放地址（网盘源需要先在「设置 → 网盘授权」里填 Cookie）"
-                                android.util.Log.w("Reelbox", "播放解析失败: $playResolveError")
-                                return@resolve null
-                            }
-
-                            val pageUrl = res.url
-
-                            // ① 本来就是媒体 → 直接用
-                            android.util.Log.i(
-                                "PLAYTRACE",
-                                "looksLikeMedia=${SniffRules.looksLikeMedia(pageUrl)} " +
-                                    "isPanShare=${SniffRules.isPanSharePage(pageUrl)}"
-                            )
-                            if (!SniffRules.isPanSharePage(pageUrl) && isDirectPlayback(res)) {
-                                android.util.Log.i("Reelbox", "① 直链可播: ${pageUrl.take(90)}")
-                                PlayResolutionCache.put(cacheKey, pageUrl, res.headers)
-                                return@resolve ep.copy(
-                                    url = pageUrl,
-                                    headers = res.headers,
-                                )
-                            }
-
-                            // ③ 网盘分享页 → 嗅探没意义，直接报原因
-                            if (SniffRules.isPanSharePage(pageUrl)) {
-                                PlayResolutionCache.remove(cacheKey)
-                                playResolveError =
-                                    "这条线路是网盘分享页，需要先在「设置 → 网盘授权」里登录对应网盘"
-                                android.util.Log.w("Reelbox", "③ 网盘分享页: $pageUrl")
-                                return@resolve null
-                            }
-
-                            // ②-a 先试 HTTP 解析接口（配置里的 parses[]）
-                            //     一次 HTTP 约 500ms，比开 WebView 快一个数量级
-                            resolveStage = "正在用解析接口解析"
-                            playResolveError = null
-                            val parses = sourceManager.parses()
-                            if (res.playUrl.isNullOrBlank() && parses.any { it.type == 1 || it.type == 2 }) {
-                                val fast = try {
-                                    ParseExecutor.resolve(pageUrl, ep.flag, parses)
-                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                    throw cancelled
-                                } catch (_: Exception) {
-                                    null
-                                }
-                                if (fast?.url != null) {
-                                    android.util.Log.i(
-                                        "Reelbox",
-                                        "②-a 接口解析成功(${fast.elapsedMs}ms, ${fast.parserName}): " +
-                                            fast.url.take(90)
-                                    )
-                                    PlayResolutionCache.put(cacheKey, fast.url, combinePlaybackHeaders(res.headers, fast.headers))
-                                    return@resolve ep.copy(
-                                        url = fast.url,
-                                        headers = combinePlaybackHeaders(res.headers, fast.headers),
-                                    )
-                                }
-                                android.util.Log.d("Reelbox", "②-a 接口解析未命中: ${fast?.error}")
-                            }
-
-                            // ②-b 播放页 HTML → WebView 嗅探
-                            resolveStage = "正在嗅探网页视频地址（最慢的一步）"
-                            android.util.Log.i("Reelbox", "②-b 走嗅探: ${pageUrl.take(90)}")
-                            var sniff: WebViewSniffer.Result? = null
-                            for (request in playbackWebRequests(res, parses, ep.flag)) {
-                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                                sniff = try {
-                                    WebViewSniffer(context).sniff(request.url, request.headers)
-                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                    throw cancelled
-                                } catch (_: Exception) {
-                                    null
-                                }
-                                if (sniff?.url != null) break
-                            }
-
-                            val sniffUrl = sniff?.url
-                            if (sniffUrl != null) {
-                                android.util.Log.i(
-                                    "Reelbox",
-                                    "② 嗅探成功(${sniff?.elapsedMs}ms): ${sniffUrl.take(90)}"
-                                )
-                                val playbackHeaders = combinePlaybackHeaders(res.headers, sniff?.headers.orEmpty())
-                                PlayResolutionCache.put(cacheKey, sniffUrl, playbackHeaders)
-                                ep.copy(url = sniffUrl, headers = playbackHeaders)
-                            } else {
-                                // ── ③ 兜底：把原始地址直接交给播放器试一次 ──
-                                //
-                                // 踩过的坑（2026-11-02）：
-                                // 有些源的 playerContent 直接返回**裸直链**，但路径里没扩展名，例如：
-                                //   https://cdn.xxx.com/v/abc123?sign=xxx
-                                // looksLikeMedia() 因为没扩展名判为 false → 去嗅探
-                                // → 嗅探也抓不到（那不是网页）→ 报错或卡住
-                                //
-                                // 这时候正确的做法是：**直接喂给 ExoPlayer**。
-                                // 喂错了最多报 SourceNotSupported（有明确提示），
-                                // 比让用户对着黑屏干等好得多。
-                                val looksHttp = pageUrl.startsWith("http://", true) ||
-                                    pageUrl.startsWith("https://", true)
-
-                                if (looksHttp && !res.requiresParsing && res.playUrl.isNullOrBlank() &&
-                                    !SniffRules.isPanSharePage(pageUrl)) {
-                                    android.util.Log.w(
-                                        "PLAYTRACE",
-                                        "嗅探失败，兜底直接把原地址交给播放器: ${pageUrl.take(120)}"
-                                    )
-                                    ep.copy(url = pageUrl, headers = res.headers)
-                                } else {
-                                    PlayResolutionCache.remove(cacheKey)
-                                    playResolveError = context.getString(R.string.playback_parse_failed,
-                                        sniff?.error.orEmpty())
-                                    android.util.Log.w("Reelbox", "② 嗅探失败: $playResolveError")
-                                    null
-                                }
-                            }
-                        } else {
-                            // 片库分支：走 alist 现取带签名的直链
-                            resolveStartedAt = System.currentTimeMillis()
-                            resolveStage = "正在从片库取直链"
-                            android.util.Log.i(
-                                "ReelixPlay",
-                                "片库解析: playId=${ep.playId} flag=${ep.flag}"
-                            )
-                            val r = libraryRepo.resolveEpisode(ep)
-                            android.util.Log.i(
-                                "ReelixPlay",
-                                "片库解析结果: url=${r?.url?.take(120)}"
-                            )
-                            if (r == null) {
-                                playResolveError = "片库取直链失败：playId=${ep.playId.take(80)}"
-                            }
-                            r
-                        }
+                    // 解析播放地址：委托 PlaybackViewModel 按来源分流（在线源 / 片库）
+                    resolveEpisode = { ep ->
+                        playbackVm.resolve(
+                            ep = ep,
+                            srcKey = target.detail.item.sourceKey,
+                            sourceState = sourceState,
+                            parses = sourceManager.parses(),
+                            resolveLibraryEpisode = { libraryRepo.resolveEpisode(it) },
+                            buildErrorString = { sniffErr ->
+                                context.getString(R.string.playback_parse_failed, sniffErr)
+                            },
+                        )
                     },
-                    externalError = playResolveError,
-                    resolveStage = resolveStage,
-                    resolveStartedAt = resolveStartedAt,
+                    externalError = playResolveState.error,
+                    resolveStage = playResolveState.stage,
+                    resolveStartedAt = playResolveState.startedAt,
                     // 续播：读上次看到哪
                     loadResumePosition = {
                         val route = target.detail.routes.getOrNull(target.routeIndex)
@@ -1683,56 +1298,21 @@ private fun ReelboxRoot() {
             currentDetail != null -> {
                 // 在线源条目：先显示上一份线路/选集快照。详情 key 必须同时区分站点和作品 id；
                 // 任一不同即视为上一部作品，不能等待网络返回后才替换。
-                val onlineDetailMatches = onlineDetail?.let {
-                    it.item.sourceKey == currentDetail.sourceKey && it.item.sourceId == currentDetail.sourceId
-                } == true
-                if (detailSource == DetailSource.Online && !onlineDetailMatches) {
-                    onlineDetail = null
-                }
-                if (detailSource == DetailSource.Online) {
-                    val cached = onlineCache.cachedDetail(currentDetail.sourceKey, currentDetail.sourceId)
-                    onlineDetailFromCache = cached != null
-                    if (cached != null) onlineDetail = cached.data
-                    onlineDetailLoading = onlineDetail == null
+                val activeOnlineDetail = onlineDetail?.takeIf {
+                    detailSource == DetailSource.Online &&
+                        it.item.sourceKey == currentDetail.sourceKey &&
+                        it.item.sourceId == currentDetail.sourceId
                 }
                 LaunchedEffect(currentDetail.sourceKey, currentDetail.sourceId, detailSource, sourceState) {
                     if (detailSource != DetailSource.Online) return@LaunchedEffect
-                    val siteKey = currentDetail.sourceKey
-                    val vodId = currentDetail.sourceId
-                    val cached = onlineCache.cachedDetail(siteKey, vodId)
-                    onlineDetailFromCache = cached != null
-                    if (cached != null) {
-                        onlineDetail = cached.data
-                    }
-
-                    val sites = (sourceState as? SourceManager.State.Ready)?.sites.orEmpty()
-                    val spider = sites.firstOrNull { it.site.key == siteKey }?.spider
-                        ?: sourceManager.find(siteKey)?.spider
-                    // The cached subscription becomes Ready before the network refresh.
-                    if (spider == null) {
-                        onlineDetailLoading = false
-                        return@LaunchedEffect
-                    }
-
-                    runCatching { spider.detail(vodId) }
-                        .onSuccess { fresh ->
-                            if (fresh?.routes?.any { r -> r.episodes.isNotEmpty() } == true) {
-                                onlineDetail = fresh
-                                onlineCache.putDetail(siteKey, vodId, fresh)
-                            }
-                        }
-                        .onFailure {
-                            android.util.Log.w("DetailCache", "详情刷新失败，保留快照: ${it.message}")
-                        }
-                    // The request is over either way; never leave the routes spinner forever.
-                    onlineDetailLoading = false
+                    onlineVm.loadOnlineDetail(currentDetail.sourceKey, currentDetail.sourceId, sourceState)
                 }
 
                 // ★ 详情页拿到的 item 来自海报列表，本身没有播放进度
                 //   （buildDetail(Online) 直接返回原 item）。进度存在 PlayProgress
                 //   表里，这里按 mediaId 取回来注入 —— 否则"第N集 / 重看"永远不显示
                 //   （2026-11-05 用户反馈：播过了但按钮还是"播放"）。
-                val baseDetail = onlineDetail
+                val baseDetail = activeOnlineDetail
                     ?: buildDetail(currentDetail, detailSource, libraryRepo,
                         (libraryState as? LibraryRepository.LibraryState.Ready)?.entries)
                 val metadataBinding = libraryRepo.artworkBinding(baseDetail.item.id)
@@ -1958,7 +1538,7 @@ private fun ReelboxRoot() {
                         //   · 表现就是「进播放页黑屏卡在 00:00，没有任何日志和报错」
                         //
                         // 片库场景 onlineDetail 为 null，退回 buildDetail 是对的。
-                        val baseDetail = onlineDetail
+                        val baseDetail = activeOnlineDetail
                             ?: buildDetail(currentDetail, detailSource, libraryRepo,
                                 (libraryState as? LibraryRepository.LibraryState.Ready)?.entries)
                         // Manual online artwork is part of the visible item; playback must not
@@ -2004,8 +1584,7 @@ private fun ReelboxRoot() {
                             },
                             onOpenItem = {
                                 detailItem = it
-                                onlineDetail = null
-                                onlineDetailFromCache = false
+                                onlineVm.clearOnlineDetail()
                             },
                             onChangeArtwork = { changeLibraryArtwork(it) },
                             onDeleteEpisode = { episode ->
@@ -2129,14 +1708,65 @@ private fun ReelboxRoot() {
                                         detailOrigin = TopDest.HOME
                                         detailItem = item
                                         detailSource = DetailSource.Library
-                                        onlineDetail = null
-                                        onlineDetailFromCache = false
+                                        onlineVm.clearOnlineDetail()
                                     },
                                     onExitTop = { topBarViewRef?.focusCurrent() },
+                                    onRefreshSetup = {
+                                        val latest = settingsRepo.current
+                                        val hasOnline = latest.tvboxConfigUrl.isNotBlank() || sourceManager.sites().isNotEmpty()
+                                        val currentLibraryEntries = (libraryState as? LibraryRepository.LibraryState.Ready)?.entries.orEmpty()
+                                        val hasLib = (latest.alistEnabled && latest.alistUrl.isNotBlank()) ||
+                                            (latest.webdavEnabled && latest.webdavUrl.isNotBlank()) ||
+                                            (latest.embyEnabled && latest.embyUrl.isNotBlank()) ||
+                                            currentLibraryEntries.isNotEmpty()
+                                        if (!hasOnline && !hasLib) {
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(R.string.home_setup_not_configured),
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        } else {
+                                            if (latest.tvboxConfigUrl.isNotBlank() && sourceManager.sites().isEmpty()) {
+                                                scope.launch { sourceManager.loadFromUrl(latest.tvboxConfigUrl) }
+                                            }
+                                            if (hasLib) refreshLibrary()
+                                            dest = when {
+                                                hasOnline && "ONLINE" in latest.appearance.visible -> TopDest.ONLINE
+                                                hasLib && "LIBRARY" in latest.appearance.visible -> TopDest.LIBRARY
+                                                else -> TopDest.HOME
+                                            }
+                                        }
+                                    },
+                                    onOpenSetupSettings = {
+                                        val preferred = if ("ONLINE" in settingsRepo.current.appearance.visible) {
+                                            NativeSettingsSection.ONLINE
+                                        } else {
+                                            NativeSettingsSection.LIBRARY
+                                        }
+                                        nativeSettingsSession.section = preferred
+                                        nativeSettingsSession.inContent = true
+                                        nativeSettingsSession.focusKey = "rail:${preferred.name}"
+                                        settingsReturnKey = topBarViewRef?.lastSettingsKey ?: "settings"
+                                        restoreSettingsButtonFocus = false
+                                        showSettings = true
+                                    },
                                 ).also { homeViewRef = it }
                             },
                             update = { view ->
+                                val currentLibraryEntries = (libraryState as? LibraryRepository.LibraryState.Ready)?.entries.orEmpty()
+                                val hasConfiguredSources = hasAnyMediaSourceConfigured(
+                                    tvboxConfigUrl = settings.tvboxConfigUrl,
+                                    alistEnabled = settings.alistEnabled,
+                                    alistUrl = settings.alistUrl,
+                                    webdavEnabled = settings.webdavEnabled,
+                                    webdavUrl = settings.webdavUrl,
+                                    embyEnabled = settings.embyEnabled,
+                                    embyUrl = settings.embyUrl,
+                                    onlineSiteCount = sourceManager.sites().size,
+                                    libraryItemCount = currentLibraryEntries.size,
+                                )
                                 view.setAppearance(settings.appearance)
+                                view.setSetupState(hasConfiguredSources, settingsServerUrl)
                                 view.render(history.map { it.withEffectiveArtwork(libraryRepo) },
                                     initialLoading = !firstHistoryReady, collection = homeCollection)
                             },
@@ -2173,64 +1803,10 @@ private fun ReelboxRoot() {
                                     context = ctx,
                                     initialColumns = settings.appearance.posterColumns,
                                     onSelectSite = { idx ->
-                                        // ★ 只更新“选中哪一站”，不要在这里把状态重置成 loading。
-                                        //   真正的快照替换与后台刷新交给按 siteKey 的 effect。
-                                        val activeSites = currentSites.value
-                                        val chosenKey = activeSites.getOrNull(idx)?.site?.key
-                                            ?: cachedSiteKeys.getOrNull(idx)?.key.orEmpty()
-                                        if (chosenKey.isNotBlank() && chosenKey != onlineSiteKey) {
-                                            onlineHomeJob?.cancel()
-                                            onlineCategoryJob?.cancel()
-                                            // The category id belongs to the previous site; never reuse it.
-                                            onlineCategoryId = null
-                                            onlineCategory = null
-                                            onlineCategorySiteKey = ""
-                                            onlineError = null
-                                            onlineCache.putSites(
-                                                activeSites.map { entry ->
-                                                    OnlineSiteSnapshot(
-                                                        key = entry.site.key,
-                                                        name = entry.site.name,
-                                                        type = entry.site.type,
-                                                        api = entry.site.api,
-                                                        ext = entry.site.ext,
-                                                        searchable = entry.site.searchable,
-                                                        fromJar = entry.fromJar,
-                                                    )
-                                                },
-                                                selectedKey = chosenKey,
-                                                selectedCategory = null,
-                                            )
-                                            val restored = onlineCache.cachedHomeFor(chosenKey)?.data
-                                            val restoredCategoryId = restored?.categories?.firstOrNull()?.id
-                                            val restoredCategory = restoredCategoryId
-                                                ?.let { onlineCache.cachedCategory(chosenKey, it)?.data }
-                                            if (restored != null) {
-                                                onlineHome = restored
-                                                onlineCategoryId = restoredCategoryId
-                                                onlineCategory = restoredCategory
-                                                onlineCategorySiteKey = if (restoredCategory != null) chosenKey else ""
-                                                onlineLoading = false
-                                                onlineFromCache = true
-                                            } else {
-                                                onlineHome = null
-                                                onlineLoading = true
-                                            }
-                                            onlineSiteIndex = idx
-                                            onlineSiteKey = chosenKey
-                                        }
+                                        onlineVm.selectSite(idx, currentSites.value, cachedSiteKeys)
                                     },
                                     onSelectCategory = { cid ->
-                                        onlineCategoryJob?.cancel()
-                                        onlineCategoryId = cid
-                                        // 切分类先显示该分类的快照，后台请求随后覆盖。
-                                        val siteKey = onlineSiteKey.ifBlank {
-                                            cachedSiteKeys.getOrNull(onlineSiteIndex)?.key.orEmpty()
-                                        }
-                                        onlineCategory = onlineCache.cachedCategory(siteKey, cid)?.data
-                                        onlineContentLoading = onlineCategory == null &&
-                                            onlineCache.cachedHomeFor(siteKey)?.data?.recommendations?.isNotEmpty() != true &&
-                                            onlineHome?.recommendations?.isNotEmpty() != true
+                                        onlineVm.selectCategory(cid)
                                     },
                                     onOpenItem = { item ->
                                         // 配置类条目和“切源”入口不能进详情页。
@@ -2417,22 +1993,7 @@ private fun ReelboxRoot() {
                                     onSearchOnline = { kw ->
                                         val sites = (sourceState as? SourceManager.State.Ready)
                                             ?.sites.orEmpty()
-                                        if (sites.isNotEmpty() && kw.isNotBlank()) {
-                                            onlineSearch = OnlineSearchUiState(running = true, keyword = kw)
-                                            scope.launch {
-                                                val homeKey = onlineSiteKey
-                                                val res = OnlineSearch.search(sites, kw, homeKey) { partial ->
-                                                    onlineSearch = onlineSearch.copy(
-                                                        results = onlineSearch.results + partial
-                                                    )
-                                                }
-                                                onlineSearch = OnlineSearchUiState(
-                                                    running = false,
-                                                    results = res,
-                                                    keyword = kw,
-                                                )
-                                            }
-                                        }
+                                        onlineVm.searchOnline(kw, sites, onlineSiteKey)
                                     },
                                     onOpenItem = { item ->
                                         searchPosterIndex[0] = searchViewRef?.saveFocusIndex() ?: 0
@@ -2485,8 +2046,7 @@ private fun ReelboxRoot() {
                             detailItem = null
                             detailSource = null
                             detailOrigin = null
-                            onlineDetail = null
-                            onlineDetailFromCache = false
+                            onlineVm.clearOnlineDetail()
                             restoreHomePosterFocus = false
                             homeReturnRegion = "hero"
                             restoreLibraryPosterFocus = false
@@ -2514,14 +2074,217 @@ private fun ReelboxRoot() {
                     view.setTheme(nativeTheme)
                     view.setAppearance(settings.appearance)
                     view.setCurrent(dest)
-                    view.focusSwitchEnabled = detailItem == null && playing == null && !showSettings
+                    view.focusSwitchEnabled = detailItem == null && playing == null && !showSettings && !showExitConfirm
                     if (restoreSettingsButtonFocus) view.post {
                         if (topBarViewRef === view && view.isAttachedToWindow && !showSettings &&
-                            !showPanLogin && !showPanAuth && playing == null &&
+                            !showPanLogin && !showPanAuth && !showExitConfirm && playing == null &&
                             view.focusSettings(settingsReturnKey)) restoreSettingsButtonFocus = false
                     }
                 },
             )
+        }
+
+        if (showExitConfirm) {
+            ExitConfirmDialog(
+                hostRootView = hostRootView,
+                onConfirmExit = {
+                    showExitConfirm = false
+                    homeViewRef?.freezeFocusReset = false
+                    exitReturnFocusView = null
+                    (context as? android.app.Activity)?.finish()
+                },
+                onDismiss = {
+                    val returnTop = exitReturnToTopBar
+                    val returnView = exitReturnFocusView
+                    exitReturnFocusView = null
+                    // 先同步恢复底层视图的 descendantFocusability，避免 post 先于重组执行时 requestFocus 被拦截。
+                    val after = android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS
+                    topBarViewRef?.descendantFocusability = after
+                    homeViewRef?.descendantFocusability = after
+                    libraryViewRef?.descendantFocusability = after
+                    onlineViewRef?.descendantFocusability = after
+                    searchViewRef?.descendantFocusability = after
+                    showExitConfirm = false
+                    hostRootView.post {
+                        if (returnTop) {
+                            topBarViewRef?.focusCurrent()
+                        } else {
+                            val focusedDirect = returnView != null &&
+                                returnView.isAttachedToWindow &&
+                                returnView.isFocusable &&
+                                returnView.requestFocus()
+                            if (!focusedDirect) {
+                                when (dest) {
+                                    TopDest.HOME -> {
+                                        val restored = homeViewRef?.restoreFocusChecked(
+                                            homePosterIndex[0],
+                                            homeReturnRegion,
+                                        ) == true
+                                        if (!restored) homeViewRef?.focusFirst()
+                                    }
+                                    TopDest.LIBRARY -> libraryViewRef?.restoreFocus(libraryPosterIndex[0])
+                                    TopDest.ONLINE -> onlineViewRef?.restoreFocus(onlinePosterIndex[0])
+                                    TopDest.SEARCH -> searchViewRef?.restoreFocus(searchPosterIndex[0])
+                                }
+                            }
+                        }
+                        homeViewRef?.freezeFocusReset = false
+                    }
+                },
+            )
+        }
+    }
+
+    // 退出确认弹窗打开时屏蔽底层所有原生 AndroidView 的子孙焦点，避免方向键继续操作底下列表。
+    LaunchedEffect(showExitConfirm, topBarViewRef, homeViewRef, libraryViewRef, onlineViewRef, searchViewRef) {
+        val mode = if (showExitConfirm) {
+            android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        } else {
+            android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS
+        }
+        topBarViewRef?.descendantFocusability = mode
+        homeViewRef?.descendantFocusability = mode
+        libraryViewRef?.descendantFocusability = mode
+        onlineViewRef?.descendantFocusability = mode
+        searchViewRef?.descendantFocusability = mode
+        if (showExitConfirm) {
+            hostRootView.clearFocus()
+        }
+    }
+}
+
+@Composable
+private fun ExitConfirmDialog(
+    hostRootView: android.view.View,
+    onConfirmExit: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val confirmFocus = remember { FocusRequester() }
+    val cancelFocus = remember { FocusRequester() }
+    var focusedButton by remember { mutableIntStateOf(0) }
+    var confirmOwned by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = true) {
+        onDismiss()
+    }
+
+    LaunchedEffect(Unit) {
+        hostRootView.clearFocus()
+        confirmFocus.requestFocus()
+        hostRootView.post { confirmFocus.requestFocus() }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xB3000000))
+            .onPreviewKeyEvent { event ->
+                val isKeyDown = event.type == KeyEventType.KeyDown
+                val confirm = event.key == Key.DirectionCenter ||
+                    event.key == Key.Enter ||
+                    event.key == Key.NumPadEnter
+                val vertical = event.key == Key.DirectionUp || event.key == Key.DirectionDown
+                val left = event.key == Key.DirectionLeft
+                val right = event.key == Key.DirectionRight
+                val horizontal = left || right
+                val repeatCount = event.nativeKeyEvent.repeatCount
+
+                if (confirm && isKeyDown && repeatCount == 0) confirmOwned = true
+
+                val action = KeyRouting.exitConfirmDialogKey(
+                    isKeyDown = isKeyDown,
+                    back = false,
+                    confirm = confirm,
+                    vertical = vertical,
+                    horizontal = horizontal,
+                    backOwned = false,
+                    confirmOwned = confirmOwned,
+                    repeatCount = repeatCount,
+                )
+                if (confirm && !isKeyDown) confirmOwned = false
+
+                if (horizontal && isKeyDown && repeatCount == 0) {
+                    val next = KeyRouting.exitConfirmDialogMove(focusedButton, left = left, right = right)
+                    focusedButton = next
+                    if (next == 0) confirmFocus.requestFocus() else cancelFocus.requestFocus()
+                }
+
+                when (action) {
+                    KeyRouting.ChoiceAction.APPLY -> {
+                        if (focusedButton == 0) onConfirmExit() else onDismiss()
+                        true
+                    }
+                    KeyRouting.ChoiceAction.CONSUME -> true
+                    else -> false
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .width(440.dp)
+                .background(RxColors.Surface, RoundedCornerShape(16.dp))
+                .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(16.dp))
+                .padding(horizontal = 32.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = stringResource(R.string.exit_confirm_title),
+                style = RxType.Section,
+                color = RxColors.TextPrimary,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = stringResource(R.string.exit_confirm_message),
+                style = RxType.Body,
+                color = RxColors.TextSecondary,
+            )
+            Spacer(Modifier.height(24.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FocusableSurface(
+                    onClick = onConfirmExit,
+                    focusLevel = FocusLevel.LIFT,
+                    focusScale = 1f,
+                    background = Color(0x26FFFFFF),
+                    focusBackground = RxColors.Accent,
+                    focusRequester = confirmFocus,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .onFocusChanged { if (it.isFocused) focusedButton = 0 },
+                ) { focused ->
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = stringResource(R.string.exit_confirm_action),
+                            style = RxType.Button,
+                            color = if (focused) Color.Black else RxColors.TextPrimary,
+                        )
+                    }
+                }
+                FocusableSurface(
+                    onClick = onDismiss,
+                    focusLevel = FocusLevel.LIFT,
+                    focusScale = 1f,
+                    background = Color(0x1AFFFFFF),
+                    focusBackground = Color(0x33FFFFFF),
+                    focusRequester = cancelFocus,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .onFocusChanged { if (it.isFocused) focusedButton = 1 },
+                ) { _ ->
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = stringResource(R.string.action_cancel),
+                            style = RxType.Button,
+                            color = RxColors.TextPrimary,
+                        )
+                    }
+                }
+            }
         }
     }
 }
