@@ -9,6 +9,8 @@ plugins {
 // 发行开关：默认按发行配置构建（隐藏海报与资料设置、隐藏图源分类与来源角标）。
 // 本地需要完整设置界面时用 -PpublicBuild=false。
 val publicBuild = (findProperty("publicBuild") as String?)?.toBoolean() ?: true
+// 共存测试开关：用 -PcoexistTest=true 打出独立包名（.test）的应用，方便真机保留原配置的同时测首次引导。
+val coexistTest = (findProperty("coexistTest") as String?)?.toBoolean() ?: false
 
 android {
     namespace = "com.reelix.app"
@@ -21,8 +23,13 @@ android {
         applicationId = "com.reelix.app"
         minSdk = 21
         targetSdk = 34
-        versionCode = 94
-        versionName = "0.3.70"
+        versionCode = 95
+        versionName = "0.3.71"
+        if (coexistTest) {
+            applicationIdSuffix = ".test"
+            versionNameSuffix = "-test"
+            resValue("string", "app_name", "Reelbox 测试")
+        }
         buildConfigField("boolean", "PUBLIC_BUILD", publicBuild.toString())
         vectorDrawables { useSupportLibrary = true }
 
@@ -180,7 +187,11 @@ val releaseVersionCode = android.defaultConfig.versionCode ?: 0
 tasks.register<Copy>("copyReleaseApkToDist") {
     from(layout.buildDirectory.file("outputs/apk/release/app-release.apk"))
     into(rootProject.layout.projectDirectory.dir("dist"))
-    rename { "Reelbox-$releaseVersionName${if (publicBuild) "-public" else ""}-vc$releaseVersionCode.apk" }
+    val suffix = buildString {
+        if (publicBuild) append("-public")
+        if (coexistTest) append("-test")
+    }
+    rename { "Reelbox-$releaseVersionName$suffix-vc$releaseVersionCode.apk" }
 }
 tasks.matching { it.name == "assembleRelease" }.configureEach {
     finalizedBy("copyReleaseApkToDist")

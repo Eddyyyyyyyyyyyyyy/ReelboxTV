@@ -61,6 +61,8 @@ class HomeView(
     private val theme: NativeThemeLayout? = null,
     private val onOpenLibraryItem: (MediaItem) -> Unit = {},
     initialColumns: Int = 6,
+    private val onRefreshSetup: () -> Unit = {},
+    private val onOpenSetupSettings: () -> Unit = {},
 ) : FrameLayout(context), PageView {
 
     private var themeBinding: ThemeLayoutBinding<HomeThemeState>? = null
@@ -138,6 +140,35 @@ class HomeView(
     )
     private val emptyOnline = heroButton("去在线", primary = true) { onGoOnline() }
     private val emptyLibrary = heroButton("去片库", primary = false) { onGoLibrary() }
+    private val emptyButtons = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER
+    }
+    private val setupQr = QrCodeView(context)
+    private val setupUrlLabel = context.textView(
+        context.getString(R.string.home_setup_url_label),
+        12f,
+        ViewTheme.textTertiary,
+        Gravity.CENTER,
+    )
+    private val setupUrlText = context.textView(
+        context.getString(R.string.home_setup_url_unavailable),
+        14f,
+        ViewTheme.textPrimary,
+        Gravity.CENTER,
+    ).apply {
+        maxLines = 2
+        ellipsize = TextUtils.TruncateAt.MIDDLE
+    }
+    private val setupRefresh = heroButton(context.getString(R.string.home_setup_refresh), primary = true) {
+        onRefreshSetup()
+    }
+    private val setupManual = heroButton(context.getString(R.string.home_setup_manual), primary = false) {
+        onOpenSetupSettings()
+    }
+    private val setupCard = LinearLayout(context)
+    private var hasConfiguredSources = true
+    private var setupServerUrl: String? = null
 
     private var history: List<PlayProgressEntity> = emptyList()
     private var deleteMode = false
@@ -147,10 +178,12 @@ class HomeView(
     private var userKeySinceAttach = false
     private var historyMode = false
     private var animator: ValueAnimator? = null
+    /** 弹窗（如退出确认）临时抢走焦点时冻结复位逻辑，避免误判为焦点回到顶栏。 */
+    var freezeFocusReset: Boolean = false
     private val focusWatcher = ViewTreeObserver.OnGlobalFocusChangeListener { _, newFocus ->
         // 焦点离开整个首页（例如回到顶部导航）时，Hero 必须复位。
         // 只靠 Hero 按钮的 onFocus 不够：焦点可能从历史卡直接跳到 TopBar。
-        if (newFocus != null && !isDescendant(newFocus)) {
+        if (!freezeFocusReset && newFocus != null && !isDescendant(newFocus)) {
             val remembered = browse.section
             setHistoryMode(false)
             browse.section = remembered
@@ -221,10 +254,6 @@ class HomeView(
         empty.visibility = GONE
         empty.addView(emptyText)
         empty.addView(View(context), LinearLayout.LayoutParams(1, context.vDp(20)))
-        val emptyButtons = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
         emptyButtons.addView(
             emptyOnline,
             LinearLayout.LayoutParams(context.vDp(160), context.vDp(48)),
@@ -235,7 +264,58 @@ class HomeView(
             LinearLayout.LayoutParams(context.vDp(160), context.vDp(48)),
         )
         empty.addView(emptyButtons)
-        listOf(emptyOnline, emptyLibrary).forEach { b ->
+
+        setupCard.orientation = LinearLayout.HORIZONTAL
+        setupCard.gravity = Gravity.CENTER_VERTICAL
+        setupCard.visibility = GONE
+        setupCard.setPadding(context.vDp(32), context.vDp(28), context.vDp(32), context.vDp(28))
+        setupCard.background = roundedBackground(0xCC16181F.toInt(), context.vDp(16), context.vDp(1), 0x26FFFFFF)
+
+        val qrColumn = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        val qrFrame = FrameLayout(context).apply {
+            setPadding(context.vDp(10), context.vDp(10), context.vDp(10), context.vDp(10))
+            background = roundedBackground(Color.WHITE, context.vDp(12))
+            addView(setupQr, LayoutParams(context.vDp(188), context.vDp(188)))
+        }
+        qrColumn.addView(qrFrame, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        qrColumn.addView(View(context), LinearLayout.LayoutParams(1, context.vDp(12)))
+        qrColumn.addView(setupUrlLabel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        qrColumn.addView(View(context), LinearLayout.LayoutParams(1, context.vDp(4)))
+        qrColumn.addView(setupUrlText, LinearLayout.LayoutParams(context.vDp(260), LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        val infoColumn = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.START
+        }
+        val setupTitle = context.textView(context.getString(R.string.home_setup_title), 24f, ViewTheme.textPrimary).apply {
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
+        val setupDesc = context.textView(context.getString(R.string.home_setup_desc), 14f, ViewTheme.textSecondary).apply {
+            maxLines = 4
+            setLineSpacing(0f, 1.3f)
+        }
+        val setupActions = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(setupRefresh, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, context.vDp(48)))
+            addView(View(context), LinearLayout.LayoutParams(context.vDp(12), 1))
+            addView(setupManual, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, context.vDp(48)))
+        }
+        infoColumn.addView(setupTitle)
+        infoColumn.addView(View(context), LinearLayout.LayoutParams(1, context.vDp(10)))
+        infoColumn.addView(setupDesc, LinearLayout.LayoutParams(context.vDp(420), LinearLayout.LayoutParams.WRAP_CONTENT))
+        infoColumn.addView(View(context), LinearLayout.LayoutParams(1, context.vDp(24)))
+        infoColumn.addView(setupActions)
+
+        setupCard.addView(qrColumn)
+        setupCard.addView(View(context), LinearLayout.LayoutParams(context.vDp(36), 1))
+        setupCard.addView(infoColumn)
+        empty.addView(setupCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        listOf(emptyOnline, emptyLibrary, setupRefresh, setupManual).forEach { b ->
             b.setOnKeyListener { _, keyCode, event ->
                 if (keyCode == KeyEvent.KEYCODE_DPAD_UP &&
                     event.action == KeyEvent.ACTION_DOWN
@@ -311,7 +391,16 @@ class HomeView(
         if (resized) updateTheme()
     }
 
+    fun setSetupState(hasConfiguredSources: Boolean, serverUrl: String?) {
+        this.hasConfiguredSources = hasConfiguredSources
+        this.setupServerUrl = serverUrl?.trim()?.takeIf { it.isNotBlank() }
+        setupQr.setData(this.setupServerUrl)
+        setupQr.visibility = if (this.setupServerUrl != null) VISIBLE else GONE
+        setupUrlText.text = this.setupServerUrl ?: context.getString(R.string.home_setup_url_unavailable)
+    }
+
     private fun focusEmpty(): Boolean = when {
+        setupCard.visibility == VISIBLE -> setupRefresh.requestFocus()
         emptyOnline.visibility == VISIBLE -> emptyOnline.requestFocus()
         emptyLibrary.visibility == VISIBLE -> emptyLibrary.requestFocus()
         else -> { onExitTop(); true }
@@ -352,8 +441,21 @@ class HomeView(
             hero.visibility = GONE
             content.visibility = GONE
             empty.visibility = if (gallery && libraryItems.isNotEmpty()) GONE else VISIBLE
-            emptyText.text = if (deleteMode) context.getString(R.string.history_delete_empty)
-                else if (initialLoading) "正在读取播放历史…" else "还没有播放历史"
+            val emptyMode = resolveHomeEmptyMode(
+                hasHistory = false,
+                initialLoading = initialLoading,
+                deleteMode = deleteMode,
+                hasConfiguredSources = hasConfiguredSources || libraryItems.isNotEmpty(),
+            )
+            val showSetup = emptyMode == HomeEmptyMode.NEEDS_SETUP
+            setupCard.visibility = if (showSetup) VISIBLE else GONE
+            emptyText.visibility = if (showSetup) GONE else VISIBLE
+            emptyButtons.visibility = if (showSetup) GONE else VISIBLE
+            emptyText.text = when (emptyMode) {
+                HomeEmptyMode.DELETE_EMPTY -> context.getString(R.string.history_delete_empty)
+                HomeEmptyMode.LOADING -> "正在读取播放历史…"
+                HomeEmptyMode.NEEDS_SETUP, HomeEmptyMode.NO_HISTORY -> "还没有播放历史"
+            }
             if (deleteMode) emptyOnline.post {
                 if (gallery && libraryItems.isNotEmpty()) collectionHeader.focusSelected() else focusEmpty()
             }

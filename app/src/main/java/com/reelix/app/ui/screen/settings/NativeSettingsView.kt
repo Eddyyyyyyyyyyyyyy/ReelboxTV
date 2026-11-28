@@ -645,7 +645,7 @@ class NativeSettingsView(
             NativeSettingsSection.DATA -> dataPage()
             NativeSettingsSection.ABOUT -> {
                 info("version") { context.getString(R.string.settings_app_version) + "  " + state.version }
-                info("package") { context.getString(R.string.settings_application_id) + "  " + context.packageName }
+                info("package") { context.getString(R.string.settings_app_name) + "  " + context.getString(R.string.app_name) }
             }
             NativeSettingsSection.AUTH -> authPage()
         }

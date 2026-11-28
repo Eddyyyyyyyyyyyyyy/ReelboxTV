@@ -484,4 +484,58 @@ class KeyRoutingTest {
     fun `跳过时间编辑负数按住时长按最短档`() {
         assertEquals(1_000L, KeyRouting.skipStepFor(-500L))
     }
+
+    // ================= 退出确认弹窗 =================
+
+    @Test
+    fun `退出弹窗按 BACK 抬起时取消弹窗且按下先消费`() {
+        assertEquals(
+            KeyRouting.ChoiceAction.CONSUME,
+            KeyRouting.exitConfirmDialogKey(isKeyDown = true, back = true, backOwned = true),
+        )
+        assertEquals(
+            KeyRouting.ChoiceAction.CANCEL,
+            KeyRouting.exitConfirmDialogKey(isKeyDown = false, back = true, backOwned = true, repeatCount = 0),
+        )
+        assertEquals(
+            KeyRouting.ChoiceAction.CONSUME,
+            KeyRouting.exitConfirmDialogKey(isKeyDown = false, back = true, backOwned = false),
+        )
+        assertEquals(
+            KeyRouting.ChoiceAction.CONSUME,
+            KeyRouting.exitConfirmDialogKey(isKeyDown = false, back = true, backOwned = true, repeatCount = 1),
+        )
+    }
+
+    @Test
+    fun `退出弹窗按确认键抬起时触发当前焦点按钮`() {
+        assertEquals(
+            KeyRouting.ChoiceAction.CONSUME,
+            KeyRouting.exitConfirmDialogKey(isKeyDown = true, confirm = true, confirmOwned = true),
+        )
+        assertEquals(
+            KeyRouting.ChoiceAction.APPLY,
+            KeyRouting.exitConfirmDialogKey(isKeyDown = false, confirm = true, confirmOwned = true, repeatCount = 0),
+        )
+        assertEquals(
+            KeyRouting.ChoiceAction.CONSUME,
+            KeyRouting.exitConfirmDialogKey(isKeyDown = false, confirm = true, confirmOwned = false),
+        )
+    }
+
+    @Test
+    fun `退出弹窗拦截上下左右方向键并在两个按钮间移动`() {
+        assertEquals(
+            KeyRouting.ChoiceAction.CONSUME,
+            KeyRouting.exitConfirmDialogKey(isKeyDown = true, vertical = true),
+        )
+        assertEquals(
+            KeyRouting.ChoiceAction.CONSUME,
+            KeyRouting.exitConfirmDialogKey(isKeyDown = true, horizontal = true),
+        )
+        assertEquals(1, KeyRouting.exitConfirmDialogMove(focusedIndex = 0, left = false, right = true))
+        assertEquals(0, KeyRouting.exitConfirmDialogMove(focusedIndex = 0, left = true, right = false))
+        assertEquals(0, KeyRouting.exitConfirmDialogMove(focusedIndex = 1, left = true, right = false))
+        assertEquals(1, KeyRouting.exitConfirmDialogMove(focusedIndex = 1, left = false, right = true))
+    }
 }
