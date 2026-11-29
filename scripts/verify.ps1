@@ -85,7 +85,10 @@ if (Test-Path $resultsDir) {
     Write-Host "报告：$report"
 }
 
-$apk = Join-Path $root "app\build\outputs\apk\debug\app-debug.apk"
+$distApk = Get-ChildItem (Join-Path $root "dist") -Filter "Reelbox-*-debug*.apk" -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending |
+    Select-Object -First 1 -ExpandProperty FullName
+$apk = if ($distApk) { $distApk } else { Join-Path $root "app\build\outputs\apk\debug\app-debug.apk" }
 if (Test-Path $apk) {
     $size = [math]::Round((Get-Item $apk).Length / 1MB, 1)
     Write-Host "APK：$apk ($size MB)"

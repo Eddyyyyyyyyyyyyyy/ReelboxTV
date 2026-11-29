@@ -21,6 +21,28 @@ fun episodeResourceName(episode: Episode): String {
     return raw.takeUnless { it.trimStart().startsWith("http://", true) || it.trimStart().startsWith("https://", true) }.orEmpty()
 }
 
+/**
+ * 选集卡的显示顺序：按洗后的编号自然升序。
+ *
+ * - 编号优先（第 2 集一定在第 10 集前面，不做字符串排序）；
+ * - 同号时按清洗后的标题，再保持原顺序（多版本/多清晰度）；
+ * - 无编号（OVA/SP/花絮）统一排在最后；
+ * - [reversed] 为 true 时整体反转，供「正序/倒序」按钮使用。
+ *
+ * 只改变展示顺序，播放与进度仍按 [Episode.index] / playId 定位。
+ */
+fun sortedEpisodeCards(episodes: List<Episode>, reversed: Boolean): List<Episode> {
+    data class Keyed(val number: Int?, val title: String, val episode: Episode)
+
+    val ordered = episodes.map { episode ->
+        val presentation = episodeCardPresentation(episode)
+        Keyed(presentation.number, presentation.title.orEmpty(), episode)
+    }.sortedWith(
+        compareBy({ it.number ?: Int.MAX_VALUE }, { it.title }),
+    ).map { it.episode }
+    return if (reversed) ordered.asReversed() else ordered
+}
+
 fun formatMediaSize(bytes: Long): String {
     if (bytes <= 0) return ""
     val mb = bytes / 1024.0 / 1024.0

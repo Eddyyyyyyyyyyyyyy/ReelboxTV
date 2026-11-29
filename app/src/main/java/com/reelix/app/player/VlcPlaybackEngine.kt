@@ -110,7 +110,10 @@ class VlcPlaybackEngine(context: Context, private val mode: DecoderMode) : Playb
                         it.onVideoSizeChanged()
                     }
                 }
-                MediaPlayer.Event.Vout -> listeners.toList().forEach { it.onVideoSizeChanged() }
+                MediaPlayer.Event.Vout -> listeners.toList().forEach {
+                    it.onVideoSizeChanged()
+                    it.onFirstFrameRendered()
+                }
                 MediaPlayer.Event.SeekableChanged -> {
                     if (vlc.isSeekable) pendingPosition?.let { pendingPosition = null; vlc.setTime(it, false) }
                 }

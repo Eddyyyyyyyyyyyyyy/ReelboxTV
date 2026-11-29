@@ -9,7 +9,7 @@ import androidx.compose.ui.graphics.Color
  */
 object RxColors {
     /** 影院熄灯后的黑，带一点点冷调，不是纯黑（纯黑 OLED 上和内容边界糊在一起） */
-    val Backdrop = Color(0xFF0B0B0D)
+    val Backdrop = Color(0xFF080809)
     /** 一级容器：卡片底、导航条 */
     val Surface = Color(0xFF141418)
     /** 二级容器：输入框、未选中按钮 */

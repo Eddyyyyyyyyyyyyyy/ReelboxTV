@@ -58,6 +58,12 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reelix.app.ui.viewmodel.OnlineViewModel
 import com.reelix.app.ui.viewmodel.PlaybackViewModel
+import com.reelix.app.data.repo.MediaCacheRepository
+import com.reelix.app.ui.host.DetailHost
+import com.reelix.app.ui.host.DetailSource
+import com.reelix.app.ui.host.PlayerHost
+import com.reelix.app.ui.host.PlayingTarget
+import com.reelix.app.ui.host.SettingsHost
 import com.reelix.app.data.alist.AlistClient
 import com.reelix.app.data.model.Episode
 import com.reelix.app.data.model.HomeFeed
@@ -749,6 +755,9 @@ private fun ReelboxRoot(
     // 每次重组都会执行，不该放 Application 级初始化）。
 
     val progressRepo = remember { ProgressRepository.create(context) }
+    val mediaCacheRepo = remember(progressRepo, libraryRepo) {
+        MediaCacheRepository(context, progressRepo, libraryRepo)
+    }
 
     /**
      * A deleted episode must not erase the whole work from history.
@@ -889,25 +898,15 @@ private fun ReelboxRoot(
                 libState is LibraryRepository.LibraryState.Idle
             if (!latestHistoryReady || !libReady) return@LifecycleEventObserver
 
-            val keep = com.reelix.app.data.image.collectArtworkReferences(
-                latestHistoryForCache.map { it.posterUrl to it.backdropUrl },
-            ).toMutableSet()
-            if (libState is LibraryRepository.LibraryState.Ready) {
-                keep += com.reelix.app.data.image.collectArtworkReferences(
-                    libState.entries.map { it.item.poster to it.item.backdrop },
-                )
-            }
-            val onlineVisible = latestOnlineHomeForCache?.let { it.recommendations + it.heroes }.orEmpty() +
-                latestOnlineCategoryForCache?.items.orEmpty() +
-                latestOnlineSearchForCache.hits.flatMap { it.items }
-            keep += com.reelix.app.data.image.collectArtworkReferences(
-                onlineVisible.map { it.poster to it.backdrop },
-            )
+            val libEntries = (libState as? LibraryRepository.LibraryState.Ready)?.entries.orEmpty()
             scope.launch {
-                runCatching {
-                    com.reelix.app.data.image.PosterCacheCleaner
-                        .purgeIfDue(context, keep)
-                }
+                mediaCacheRepo.purgeStaleArtworkIfDue(
+                    history = latestHistoryForCache,
+                    libraryEntries = libEntries,
+                    onlineHome = latestOnlineHomeForCache,
+                    onlineCategory = latestOnlineCategoryForCache,
+                    onlineSearch = latestOnlineSearchForCache,
+                )
             }
         }
         cacheLifecycle.lifecycle.addObserver(observer)
@@ -1053,46 +1052,34 @@ private fun ReelboxRoot(
     }
 
     suspend fun evictUnusedHistoryArtwork(posterUrl: String?, backdropUrl: String?, title: String?) {
-        val remaining = progressRepo.snapshotAll()
-        val visible = libraryRepo.allItems() + onlineHome?.recommendations.orEmpty() + onlineHome?.heroes.orEmpty() +
-            onlineCategory?.items.orEmpty() + onlineSearch.hits.flatMap { it.items }
-        val keepUrls = com.reelix.app.data.image.collectArtworkReferences(
-            remaining.map { it.posterUrl to it.backdropUrl } +
-                visible.map { it.poster to it.backdrop },
-        )
-        val keepTitles = com.reelix.app.data.image.artworkTitleKeys(
-            remaining.map { it.title } + visible.map { it.title },
-        )
         val libraryReady = libraryTitlesKnown(
             libraryState,
             settings.alistEnabled || settings.webdavEnabled || settings.embyEnabled,
         )
-        com.reelix.app.data.image.PosterCacheCleaner
-            .evict(context, posterUrl, backdropUrl, title, keepUrls, keepTitles, forgetTitle = libraryReady)
+        mediaCacheRepo.evictUnusedHistoryArtwork(
+            posterUrl = posterUrl,
+            backdropUrl = backdropUrl,
+            title = title,
+            onlineHome = onlineHome,
+            onlineCategory = onlineCategory,
+            onlineSearch = onlineSearch,
+            forgetTitle = libraryReady,
+        )
     }
 
     /** 清空历史时批量清理：引用名单只算一次，避免每条记录都回查一次库。 */
     suspend fun evictUnusedHistoryArtwork(removed: List<PlayProgressEntity>) {
-        if (removed.isEmpty()) return
-        val remaining = progressRepo.snapshotAll()
-        val visible = libraryRepo.allItems() + onlineHome?.recommendations.orEmpty() + onlineHome?.heroes.orEmpty() +
-            onlineCategory?.items.orEmpty() + onlineSearch.hits.flatMap { it.items }
-        val keepUrls = com.reelix.app.data.image.collectArtworkReferences(
-            remaining.map { it.posterUrl to it.backdropUrl } +
-                visible.map { it.poster to it.backdrop },
-        )
-        val keepTitles = com.reelix.app.data.image.artworkTitleKeys(
-            remaining.map { it.title } + visible.map { it.title },
-        )
         val libraryReady = libraryTitlesKnown(
             libraryState,
             settings.alistEnabled || settings.webdavEnabled || settings.embyEnabled,
         )
-        removed.forEach {
-            com.reelix.app.data.image.PosterCacheCleaner
-                .evict(context, it.posterUrl, it.backdropUrl, it.title, keepUrls, keepTitles,
-                    forgetTitle = libraryReady)
-        }
+        mediaCacheRepo.evictUnusedHistoryArtwork(
+            removed = removed,
+            onlineHome = onlineHome,
+            onlineCategory = onlineCategory,
+            onlineSearch = onlineSearch,
+            forgetTitle = libraryReady,
+        )
     }
 
     Box(Modifier.fillMaxSize().background(RxColors.Backdrop)) {
@@ -1131,511 +1118,97 @@ private fun ReelboxRoot(
 
             // ---------- ⓪ 设置页（最上层） ----------
             showSettings -> {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { NativeSettingsView(it, nativeSettingsSession).also { view -> nativeSettingsViewRef = view } },
-                    onRelease = { view -> view.dispose(); if (nativeSettingsViewRef === view) nativeSettingsViewRef = null },
-                    update = { view ->
-                        view.render(NativeSettingsSnapshot(
-                            settings, sourceState, libraryTaskStatus, libraryScanProgress, artworkTaskStatus,
-                            history.size, panProviders,
-                            settingsServerUrl, BuildConfig.VERSION_NAME,
-                        ), NativeSettingsActions(
-                            onUpdate = { settingsRepo.update(it) },
-                            onUpdateArtworkOrder = { settingsRepo.updateArtworkOrder(it) },
-                            onClose = {
-                                nativeSettingsSession.reset()
-                                restoreSettingsButtonFocus = true
-                                showSettings = false
-                            },
-                            onTestConnection = { candidate ->
-                                withContext(Dispatchers.IO) {
-                                    try {
-                                        when (candidate.librarySource.uppercase()) {
-                                            "WEBDAV" -> {
-                                                val client = com.reelix.app.data.webdav.WebDavClient(
-                                                    candidate.webdavUrl, candidate.webdavUser, candidate.webdavPass,
-                                                )
-                                                client.login(candidate.webdavUser, candidate.webdavPass).getOrThrow()
-                                                ConnectionTestResult(true, "WebDAV 连接成功")
-                                            }
-                                            "EMBY" -> {
-                                                val client = com.reelix.app.data.emby.EmbyClient(
-                                                    candidate.embyUrl, candidate.embyApiKey,
-                                                    candidate.embyUser, candidate.embyPass,
-                                                )
-                                                client.login(candidate.embyUser, candidate.embyPass).getOrThrow()
-                                                ConnectionTestResult(true, "Emby/Jellyfin 连接成功")
-                                            }
-                                            else -> {
-                                                val client = AlistClient(baseUrl = candidate.alistUrl)
-                                                client.login(candidate.alistUser, candidate.alistPass).getOrThrow()
-                                                val items = client.list("/")
-                                                ConnectionTestResult(true, context.getString(R.string.settings_test_ok, items.size))
-                                            }
-                                        }
-                                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                                    catch (failure: Exception) {
-                                        ConnectionTestResult(false, context.getString(R.string.settings_test_failed, failure.message?.take(100).orEmpty()))
-                                    }
-                                }
-                            },
-                            onReloadSource = {
-                                if (settingsRepo.current.tvboxConfigUrl.isNotBlank()) {
-                                    sourceManager.loadFromUrl(settingsRepo.current.tvboxConfigUrl)
-                                    val sites = sourceManager.sites()
-                                    if (sites.isNotEmpty()) {
-                                        probing = true
-                                        try { probeResults = SourceProbe.probeAll(sites) } finally { probing = false }
-                                    }
-                                }
-                            },
-                            onOpenAuth = { provider -> pendingPanProvider = provider; showPanAuth = true },
-                            onClearAuth = { provider ->
-                                com.reelix.app.data.pan.WebLoginHelper.clearCookie(context, provider)
-                                panAuthTick++
-                            },
-                            onRefresh = { refreshLibrary() },
-                            onManageDirectories = { com.reelix.app.ui.screen.library.LibraryDialogs.directories(context, libraryRepo, settings.alistScanRoot) },
-                            onRetryArtwork = { scope.launch { withContext(Dispatchers.IO) { libraryArtworkLoader.retryMissing() }; libraryArtworkTick++ } },
-                            onClearImages = { done -> scope.launch {
-                                withContext(Dispatchers.IO) { com.reelix.app.data.image.PosterCacheCleaner.clearAll(context) }
-                                done()
-                            } },
-                            onClearHistory = { scope.launch {
-                                val removed = progressRepo.snapshotAll()
-                                progressRepo.clearAll()
-                                evictUnusedHistoryArtwork(removed)
-                            } },
-                        ))
+                SettingsHost(
+                    context = context,
+                    scope = scope,
+                    session = nativeSettingsSession,
+                    settings = settings,
+                    settingsRepo = settingsRepo,
+                    sourceState = sourceState,
+                    sourceManager = sourceManager,
+                    libraryRepo = libraryRepo,
+                    libraryTaskStatus = libraryTaskStatus,
+                    libraryScanProgress = libraryScanProgress,
+                    artworkTaskStatus = artworkTaskStatus,
+                    historyCount = history.size,
+                    panProviders = panProviders,
+                    settingsServerUrl = settingsServerUrl,
+                    progressRepo = progressRepo,
+                    mediaCacheRepo = mediaCacheRepo,
+                    onRetryArtwork = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { libraryArtworkLoader.retryMissing() }
+                            libraryArtworkTick++
+                        }
                     },
+                    onEvictClearedHistory = ::evictUnusedHistoryArtwork,
+                    onRefreshLibrary = { refreshLibrary() },
+                    onOpenAuth = { provider -> pendingPanProvider = provider; showPanAuth = true },
+                    onClearAuth = { provider ->
+                        com.reelix.app.data.pan.WebLoginHelper.clearCookie(context, provider)
+                        panAuthTick++
+                    },
+                    onProbeResults = { probeResults = it },
+                    onProbingChange = { probing = it },
+                    onClose = {
+                        restoreSettingsButtonFocus = true
+                        showSettings = false
+                    },
+                    onViewRef = { nativeSettingsViewRef = it },
                 )
             }
 
             // ---------- ① 播放页 ----------
             target != null -> {
-                PlayerScreen(
-                    detail = target.detail,
-                    defaultDecoder = com.reelix.app.player.DecoderMode.fromStored(settings.defaultDecoder),
-                    controlsHideSeconds = settings.controlsHideSeconds,
-                    panelSize = com.reelix.app.ui.screen.player.PlayerPanelSize.fromStored(settings.playerPanelSize),
-                    initialRouteIndex = target.routeIndex,
-                    initialEpisodeIndex = target.episodeIndex,
+                PlayerHost(
+                    context = context,
+                    target = target,
+                    settings = settings,
+                    sourceState = sourceState,
+                    sourceManager = sourceManager,
+                    libraryRepo = libraryRepo,
+                    progressRepo = progressRepo,
+                    playbackVm = playbackVm,
+                    playResolveState = playResolveState,
                     onBack = {
                         playing = null
-                        playbackVm.resetResolveState()
                         restoreDetailEpisodeFocus = true
-                    },
-                    // 需要直链时回调（alist 的 raw_url 有签名，必须现取）
-                    // 解析播放地址：委托 PlaybackViewModel 按来源分流（在线源 / 片库）
-                    resolveEpisode = { ep ->
-                        playbackVm.resolve(
-                            ep = ep,
-                            srcKey = target.detail.item.sourceKey,
-                            sourceState = sourceState,
-                            parses = sourceManager.parses(),
-                            resolveLibraryEpisode = { libraryRepo.resolveEpisode(it) },
-                            buildErrorString = { sniffErr ->
-                                context.getString(R.string.playback_parse_failed, sniffErr)
-                            },
-                        )
-                    },
-                    externalError = playResolveState.error,
-                    resolveStage = playResolveState.stage,
-                    resolveStartedAt = playResolveState.startedAt,
-                    // 续播：读上次看到哪
-                    loadResumePosition = {
-                        val route = target.detail.routes.getOrNull(target.routeIndex)
-                        val selected = route?.episodes?.getOrNull(target.episodeIndex)
-                        val record = progressRepo.find(target.detail.item.id)
-                        val can = record?.let {
-                            com.reelix.app.data.repo.canResumeEpisode(
-                                it, selected, route?.name.orEmpty(), target.detail.item.fromLibrary,
-                            )
-                        } == true
-                        record?.takeIf { can }?.let {
-                            ResumePoint(it.episodeIndex, it.positionMs)
-                        }
-                    },
-                    // 存进度
-                    onSaveProgress = { epIdx, epName, routeName, pos, dur, finished ->
-                        android.util.Log.i(
-                            "ReelixSave",
-                            "onSaveProgress: id=${target.detail.item.id} title=${target.detail.item.title} " +
-                                "ep=$epIdx pos=$pos dur=$dur finished=$finished"
-                        )
-                        val savedEpisode = target.detail.routes
-                            .firstOrNull { it.name == routeName }
-                            ?.episodes
-                            ?.firstOrNull { it.index == epIdx }
-                            ?: target.detail.routes
-                                .flatMap { it.episodes }
-                                .firstOrNull { it.index == epIdx }
-                        progressRepo.save(
-                            item = if (target.detail.item.fromLibrary) target.detail.item.copy(sourceId =
-                                savedEpisode?.playId
-                                    ?: target.detail.item.sourceId) else target.detail.item,
-                            episodeIndex = epIdx,
-                            episodeName = epName,
-                            routeName = routeName,
-                            positionMs = pos,
-                            durationMs = dur,
-                            finished = finished,
-                            // ★ 退出播放页时**强制保存**。
-                            //
-                            // 原来的 force = finished 有两个漏点：
-                            //   ① 看 8 秒就退出 → positionMs < 10_000 被丢弃
-                            //   ② 看到一半退出但 finished=false → 同样被丢弃
-                            // 用户实际看了就该校出现在历史里，哪怕只看了几秒。
-                            // 节流（3 秒一次）由 PlayerScreen 负责，这里不用再拦。
-                            force = true,
-                        )
                     },
                 )
             }
 
             // ---------- ② 详情页 ----------
             currentDetail != null -> {
-                // 在线源条目：先显示上一份线路/选集快照。详情 key 必须同时区分站点和作品 id；
-                // 任一不同即视为上一部作品，不能等待网络返回后才替换。
-                val activeOnlineDetail = onlineDetail?.takeIf {
-                    detailSource == DetailSource.Online &&
-                        it.item.sourceKey == currentDetail.sourceKey &&
-                        it.item.sourceId == currentDetail.sourceId
-                }
-                LaunchedEffect(currentDetail.sourceKey, currentDetail.sourceId, detailSource, sourceState) {
-                    if (detailSource != DetailSource.Online) return@LaunchedEffect
-                    onlineVm.loadOnlineDetail(currentDetail.sourceKey, currentDetail.sourceId, sourceState)
-                }
-
-                // ★ 详情页拿到的 item 来自海报列表，本身没有播放进度
-                //   （buildDetail(Online) 直接返回原 item）。进度存在 PlayProgress
-                //   表里，这里按 mediaId 取回来注入 —— 否则"第N集 / 重看"永远不显示
-                //   （2026-11-05 用户反馈：播过了但按钮还是"播放"）。
-                val baseDetail = activeOnlineDetail
-                    ?: buildDetail(currentDetail, detailSource, libraryRepo,
-                        (libraryState as? LibraryRepository.LibraryState.Ready)?.entries)
-                val metadataBinding = libraryRepo.artworkBinding(baseDetail.item.id)
-                val metadataCoverOnly = libraryRepo.coverOnly(baseDetail.item.id)
-                val metadataArtwork = libraryRepo.automaticArtwork(baseDetail.item.id)
-                val onlineOverrideSource = com.reelix.app.data.image.OnlineArtworkOverrides.sourceOf(baseDetail.item)
-                val onlineOverrideIdentity = com.reelix.app.data.image.OnlineArtworkOverrides.identityOf(baseDetail.item)
-                LaunchedEffect(baseDetail.item.id, metadataBinding, metadataCoverOnly, artworkSite,
-                    metadataArtwork?.identity, settings.tmdbApiKey, settings.tmdbEnabled, settings.tmdbLanguage,
-                    settings.artworkChannels, settings.artworkOrder,
-                    // 换图完成后（片库异步 / 在线立即）都要重取资料，
-                    // 否则只有海报变、简介和演职员仍是旧来源。
-                    libraryArtworkTick,
-                    onlineOverrideSource, onlineOverrideIdentity) {
-                    if (!baseDetail.item.fromLibrary) {
-                        val cachedEntry = com.reelix.app.data.image.OnlineMetadataStore.get(baseDetail.item)
-                        // 手动换图：只认用户选中的作品身份，按 ID 取资料。
-                        if (onlineOverrideSource != null || onlineOverrideIdentity != null) {
-                            val identity = onlineOverrideIdentity
-                            if (identity == null) {
-                                // 老的手动覆盖没有身份：只换图，不拿旧片名猜资料。
-                                android.util.Log.i("OnlineMetadata",
-                                    "手动换图无身份，资料保持: ${baseDetail.item.sourceKey}/${baseDetail.item.sourceId}")
-                                return@LaunchedEffect
-                            }
-                            val sameCachedWork = cachedEntry?.identity?.let {
-                                it.provider == identity.provider && it.id == identity.id &&
-                                    it.siteKey == identity.siteKey
-                            } == true
-                            if (cachedEntry?.manual == true && sameCachedWork) {
-                                android.util.Log.d("OnlineMetadata",
-                                    "手动资料缓存命中: ${identity.provider}/${identity.id}")
-                                return@LaunchedEffect
-                            }
-                            android.util.Log.i("OnlineMetadata",
-                                "手动资料开始: ${baseDetail.item.title} -> ${identity.provider}/${identity.id}")
-                            try {
-                                val record = libraryArtworkLoader.loadMetadataByIdentity(
-                                    baseDetail.item, identity, artworkSite,
-                                    settingsRepo.current.tmdbApiKey, settingsRepo.current.tmdbEnabled,
-                                    channels = settingsRepo.current.artworkChannels,
-                                    order = settingsRepo.current.artworkOrder)
-                                if (record != null) {
-                                    com.reelix.app.data.image.OnlineMetadataStore.save(baseDetail.item,
-                                        com.reelix.app.data.image.OnlineMetadataStore.Entry(
-                                            rating = record.rating,
-                                            ratingSource = record.ratingSource,
-                                            overview = record.overview,
-                                            year = record.identity.year,
-                                            directors = record.directors,
-                                            cast = record.cast,
-                                            identity = record.identity,
-                                            manual = true,
-                                        ))
-                                    android.util.Log.i("OnlineMetadata",
-                                        "手动资料已保存: ${identity.provider}/${identity.id} " +
-                                            "overview=${!record.overview.isNullOrBlank()} cast=${record.cast.size} " +
-                                            "rating=${record.rating}")
-                                    libraryArtworkTick++
-                                } else {
-                                    android.util.Log.i("OnlineMetadata",
-                                        "手动资料无内容，保留旧值: ${identity.provider}/${identity.id}")
-                                }
-                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                android.util.Log.w("OnlineMetadata",
-                                    "手动资料失败: ${identity.provider}/${identity.id}", e)
-                            }
-                            return@LaunchedEffect
-                        }
-                        // 没有手动换图：沿用自动补资料，只填空，不覆盖源站已有内容。
-                        if (cachedEntry != null) return@LaunchedEffect
-                        try {
-                            val record = libraryArtworkLoader.loadOnlineMetadata(
-                                baseDetail.item, settingsRepo.current.tmdbApiKey, settingsRepo.current.tmdbEnabled,
-                                settingsRepo.current.tmdbLanguage,
-                                channels = settingsRepo.current.artworkChannels,
-                                order = settingsRepo.current.artworkOrder)
-                            if (record != null) {
-                                com.reelix.app.data.image.OnlineMetadataStore.save(baseDetail.item,
-                                    com.reelix.app.data.image.OnlineMetadataStore.Entry(
-                                        rating = record.rating,
-                                        ratingSource = record.ratingSource,
-                                        overview = record.overview,
-                                        year = record.identity.year,
-                                        directors = record.directors,
-                                        cast = record.cast,
-                                        identity = record.identity,
-                                        manual = false,
-                                    ))
-                                android.util.Log.i("OnlineMetadata",
-                                    "自动资料已保存: ${record.identity.provider}/${record.identity.id}")
-                                libraryArtworkTick++
-                            } else {
-                                android.util.Log.i("OnlineMetadata",
-                                    "自动资料无结果: ${baseDetail.item.title}")
-                            }
-                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                        catch (e: Exception) {
-                            android.util.Log.w("OnlineMetadata",
-                                "自动资料失败: ${baseDetail.item.title}", e)
-                        }
-                        return@LaunchedEffect
-                    }
-                    try {
-                        val record = libraryArtworkLoader.loadMetadata(baseDetail.item, metadataBinding, metadataCoverOnly,
-                            metadataArtwork, libraryRepo.metadata(baseDetail.item.id),
-                            artworkSite, settingsRepo.current.tmdbApiKey, settingsRepo.current.tmdbEnabled,
-                            settingsRepo.current.tmdbLanguage,
-                            channels = settingsRepo.current.artworkChannels,
-                            order = settingsRepo.current.artworkOrder)
-                        if (record != null) libraryRepo.setMetadata(baseDetail.item.id, metadataBinding, record)
-                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                    catch (_: Exception) { /* Existing valid metadata remains visible when a provider fails. */ }
-                }
-                val savedProgress = progressMap[baseDetail.item.id]
-                val overrideItem = com.reelix.app.data.image.OnlineMetadataStore.apply(
-                    libraryRepo.effectiveArtwork(baseDetail.item))
-                val displayDetail = if (savedProgress != null) {
-                    baseDetail.copy(
-                        item = overrideItem.copy(
-                            progress = savedProgress.progress,
-                            lastEpisode = savedProgress.episodeIndex,
-                        )
-                    )
-                } else {
-                    baseDetail.copy(item = overrideItem)
-                }
-                // ★ TMDB 补刮横图（2026-11-07 从旧 Compose 详情页搬回）。
-                //
-                //   迁到 View 版时这段逻辑整个丢了：`ArtworkResolver` 只留在已废弃的
-                //   DetailScreen.kt 里，DetailView 连 tmdbKey 参数都没有。结果详情页
-                //   背景永远用海报墙那张竖图 —— 用户看到的就是"等很久也不出现大图"。
-                //
-                //   只有"一个横图都没有"时才发请求；片库条目自带本地横图，不浪费配额。
-                val canScrapeBackdrop = !displayDetail.item.fromLibrary && com.reelix.app.data.image.shouldScrapeDetailArtwork(
-                    displayDetail.item, settings.tmdbEnabled, settings.tmdbApiKey,
-                    channelsAvailable = settings.artworkChannels.any { it.enabled })
-                val tmdbFirst = settings.artworkOrder.firstOrNull()?.let { it == "TMDB" } ?: true
-                val tmdbCanContribute = settings.tmdbEnabled && settings.tmdbApiKey.isNotBlank()
-                var detailScraped by remember(displayDetail.item.id, displayDetail.item.title,
-                    displayDetail.item.year, displayDetail.item.backdrop, displayDetail.item.poster,
-                    settings.tmdbApiKey, settings.tmdbEnabled, settings.tmdbLanguage, settings.artworkOrder) {
-                    mutableStateOf(if (canScrapeBackdrop && tmdbFirst && tmdbCanContribute &&
-                        displayDetail.item.backdrop.isNullOrBlank())
-                        com.reelix.app.data.tmdb.TmdbClient.cachedMatch(displayDetail.item.title,
-                            displayDetail.item.year, settings.tmdbLanguage)?.backdropUrlW1280 else null)
-                }
-                var detailArtworkReady by remember(displayDetail.item.id, displayDetail.item.poster,
-                    settings.tmdbApiKey, settings.tmdbEnabled, settings.tmdbLanguage, settings.artworkOrder) {
-                    mutableStateOf(!canScrapeBackdrop || !displayDetail.item.backdrop.isNullOrBlank() ||
-                        !displayDetail.item.backdropRes.isNullOrBlank() ||
-                        (tmdbFirst && tmdbCanContribute && com.reelix.app.data.tmdb.TmdbClient.isCacheLoaded))
-                }
-                LaunchedEffect(
-                    displayDetail.item.id,
-                    displayDetail.item.backdrop,
-                    displayDetail.item.poster,
-                    settings.tmdbApiKey,
-                    settings.tmdbEnabled,
-                    settings.tmdbLanguage,
-                    settings.artworkChannels,
-                    settings.artworkOrder,
-                ) {
-                    val item = displayDetail.item
-                    val hasWide = !item.backdrop.isNullOrBlank() ||
-                        !item.backdropRes.isNullOrBlank()
-                    if (hasWide) { detailScraped = null; detailArtworkReady = true; return@LaunchedEffect }
-                    if (!canScrapeBackdrop) {
-                        detailArtworkReady = true
-                        return@LaunchedEffect
-                    }
-                    // 仅当 TMDB 是首选来源时才等本地缓存；否则直接按用户顺序请求。
-                    if (tmdbFirst && tmdbCanContribute) {
-                        com.reelix.app.data.tmdb.TmdbClient.awaitCache(context)
-                        detailScraped = com.reelix.app.data.tmdb.TmdbClient.cachedMatch(
-                            item.title, item.year, settings.tmdbLanguage)?.backdropUrlW1280
-                    } else {
-                        detailScraped = null
-                    }
-                    detailArtworkReady = true
-                    if (!detailScraped.isNullOrBlank()) return@LaunchedEffect
-                    detailScraped = runCatching {
-                        com.reelix.app.data.tmdb.ArtworkResolver.resolve(
-                            tmdbKey = settings.tmdbApiKey,
-                            tmdbEnabled = settings.tmdbEnabled,
-                            title = item.title,
-                            year = item.year,
-                            language = settings.tmdbLanguage,
-                            needOverview = false,
-                            channels = settings.artworkChannels,
-                            order = settings.artworkOrder,
-                        ).backdrop
-                    }.getOrNull()
-                }
-                LaunchedEffect(displayDetail.item.id, detailScraped, displayDetail.item.backdrop) {
-                    val backdrop = detailScraped?.takeIf { it.isNotBlank() }
-                        ?: displayDetail.item.backdrop?.takeIf { it.isNotBlank() }
-                        ?: return@LaunchedEffect
-                    runCatching {
-                        progressRepo.updateBackdropIfEmpty(displayDetail.item.id, backdrop)
-                    }.onFailure {
-                        android.util.Log.w("ReelixArtwork", "History backdrop update skipped", it)
-                    }
-                }
-
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        DetailView(
-                            context = ctx,
-                            theme = nativeTheme,
-                            onExitUp = { topBarViewRef?.focusCurrent() },
-                            onPlay = { route, episode ->
-                        // ★★ 必须优先用 onlineDetail（异步加载到的真实详情）。
-                        //
-                        // 踩过的坑（2026-11-02）：原来这里用 buildDetail()，
-                        // 而 buildDetail 对在线源固定返回 routes = emptyList()，
-                        // 结果播放页的 episode 初始化成 null：
-                        //   · LaunchedEffect(routeIndex, episode?.index) 直接 return
-                        //   · resolveEpisode 从来不执行
-                        //   · 表现就是「进播放页黑屏卡在 00:00，没有任何日志和报错」
-                        //
-                        // 片库场景 onlineDetail 为 null，退回 buildDetail 是对的。
-                        val baseDetail = activeOnlineDetail
-                            ?: buildDetail(currentDetail, detailSource, libraryRepo,
-                                (libraryState as? LibraryRepository.LibraryState.Ready)?.entries)
-                        // Manual online artwork is part of the visible item; playback must not
-                        // fall back to the raw source snapshot and lose the chosen backdrop.
-                        val playbackItem = libraryRepo.effectiveArtwork(baseDetail.item)
-                        // ★ TMDB 刮到的横图必须写回 item（2026-11-07）。
-                        //
-                        //   否则播放时 ProgressRepository.save 存下的
-                        //   backdropUrl 永远是空的，历史里那一条就只剩竖版海报 ——
-                        //   HomeView 判断没有横图就退回"小海报 + 前景竖图"，
-                        //   表现就是"明明详情页有大图，Hero 还是小海报"。
-                        val detail = if (
-                            playbackItem.backdrop.isNullOrBlank() &&
-                            !detailScraped.isNullOrBlank()
-                        ) {
-                            baseDetail.copy(
-                                item = playbackItem.copy(backdrop = detailScraped)
-                            )
-                        } else {
-                            baseDetail.copy(item = playbackItem)
-                        }
-
-                        // A season selection supplies a subset of the library route; preserve it for auto-next.
-                        val playbackDetail = if (detail.item.fromLibrary) detail.copy(routes = listOf(route)) else detail
-                        val rIdx = playbackDetail.routes.indexOf(route).coerceAtLeast(0)
-                        val routeAt = playbackDetail.routes.getOrNull(rIdx) ?: route
-                        val eIdx = routeAt.episodes.indexOf(episode).coerceAtLeast(0)
-
-                        android.util.Log.i(
-                            "ReelixPlay",
-                            "进播放页: routes=${detail.routes.size} rIdx=$rIdx " +
-                                "eps=${routeAt.episodes.size} eIdx=$eIdx"
-                        )
-
-                        if (detail.item.fromLibrary) scope.launch {
-                            runCatching { libraryRepo.setPreferredResource(detail.item.id, episode.playId) }
-                        }
-                        playing = PlayingTarget(
-                            detail = playbackDetail,
-                            routeIndex = rIdx,
-                            episodeIndex = eIdx,
-                        )
-                            },
-                            onOpenItem = {
-                                detailItem = it
-                                onlineVm.clearOnlineDetail()
-                            },
-                            onChangeArtwork = { changeLibraryArtwork(it) },
-                            onDeleteEpisode = { episode ->
-                                val entry = (libraryState as? LibraryRepository.LibraryState.Ready)
-                                    ?.entries?.firstOrNull { candidate ->
-                                        candidate.episodes.any { it.playId == episode.playId }
-                                    }
-                                if (entry != null) {
-                                    // Long-press + trash + OK is already two deliberate steps,
-                                    // so a single file deletes without another dialog.
-                                    // Remove locally first: the drive round-trip can take seconds and the
-                                    // grid must react immediately. A later refresh restores anything the
-                                    // drive refused.
-                                    scope.launch {
-                                        // Remove on screen first; the drive round-trip and cache
-                                        // write happen afterwards so nothing waits on the network.
-                                        libraryRepo.removePathsFromSnapshot(setOf(episode.playId))
-                                        advanceHistoryPastDeleted(entry, episode)
-                                        libraryRepo.persistSnapshotCache()
-                                        val result = libraryRepo.deleteFile(episode)
-                                        val failure = result.exceptionOrNull()
-                                        if (failure != null) {
-                                            android.util.Log.w("ReelixDelete",
-                                                "remote delete failed, item will reappear after rescan " +
-                                                    "source=${episode.sourceKey.ifBlank { entry.item.sourceKey }} " +
-                                                    "path=${episode.playId}", failure)
-                                            Toast.makeText(context, R.string.library_delete_drive_failed,
-                                                Toast.LENGTH_LONG).show()
-                                        }
-                                    }
-                                }
-                            },
-                        ).also { detailViewRef = it }
+                DetailHost(
+                    context = context,
+                    scope = scope,
+                    currentDetail = currentDetail,
+                    detailSource = detailSource,
+                    onlineDetail = onlineDetail,
+                    onlineDetailLoading = onlineDetailLoading,
+                    onlineVm = onlineVm,
+                    sourceState = sourceState,
+                    cachedSiteKeys = cachedSiteKeys,
+                    artworkSite = artworkSite,
+                    libraryRepo = libraryRepo,
+                    libraryState = libraryState,
+                    libraryArtworkLoader = libraryArtworkLoader,
+                    libraryArtworkTick = libraryArtworkTick,
+                    onBumpArtworkTick = { libraryArtworkTick++ },
+                    settings = settings,
+                    settingsRepo = settingsRepo,
+                    progressMap = progressMap,
+                    progressRepo = progressRepo,
+                    nativeTheme = nativeTheme,
+                    onExitUp = { topBarViewRef?.focusCurrent() },
+                    onPlay = { playing = it },
+                    onOpenItem = {
+                        detailItem = it
+                        onlineVm.clearOnlineDetail()
                     },
-                    onRelease = { view -> if (detailViewRef === view) detailViewRef = null },
-                    update = { view ->
-                        // 先推 TMDB 横图，再 render —— render 内部会按新图重绑背景
-                        view.applyScrapedBackdrop(detailScraped)
-                        view.setSourceLabel(if (displayDetail.item.fromLibrary)
-                            context.getString(R.string.settings_cat_library) + " · " + displayDetail.item.sourceId
-                        else (sourceState as? SourceManager.State.Ready)?.sites?.firstOrNull {
-                            it.site.key == displayDetail.item.sourceKey }?.displayName
-                            ?: cachedSiteKeys.firstOrNull { it.key == displayDetail.item.sourceKey }?.name)
-                        view.render(
-                            detail = displayDetail,
-                            loadingRoutes = detailSource == DetailSource.Online && onlineDetailLoading,
-                            finished = savedProgress?.finished == true,
-                            deferBackdrop = !detailArtworkReady,
-                            progressRecord = savedProgress,
-                        )
-                    },
+                    onChangeArtwork = { changeLibraryArtwork(it) },
+                    onAdvanceHistoryPastDeleted = { entry, ep -> advanceHistoryPastDeleted(entry, ep) },
+                    onViewRef = { detailViewRef = it },
                 )
             }
 
@@ -2289,16 +1862,6 @@ private fun ExitConfirmDialog(
     }
 }
 
-/** 详情页数据从哪来 */
-private enum class DetailSource { Mock, Library, Online }
-
-/** 播放目标：哪一部、哪条线路、哪一集 */
-private data class PlayingTarget(
-    val detail: MediaDetail,
-    val routeIndex: Int,
-    val episodeIndex: Int,
-)
-
 @Composable
 private fun PlaceholderScreen(name: String) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -2309,51 +1872,6 @@ private fun PlaceholderScreen(name: String) {
         )
     }
 }
-
-/**
- * 按来源构建详情。
- *
- * 片库条目：走 alist，剧集列表来自真实文件名解析，
- * 播放时由 PlayerScreen 回调 resolveEpisode 现取直链。
- * 演示条目：用打包的内置图 + 公开测试流。
- */
-private fun buildDetail(
-    item: MediaItem,
-    source: DetailSource?,
-    repo: LibraryRepository,
-    libraryEntries: List<com.reelix.app.data.alist.AlistLibraryBuilder.LibraryEntry>? = null,
-): MediaDetail {
-    return when (source) {
-        DetailSource.Online -> {
-            // 在线源条目：item.sourceId 是站点内的 vod_id，
-            // 详情要靠对应站点去取。这里先用 item 本身兜底，
-            // 真实详情在 OnlineDetailLoader 里异步补。
-            MediaDetail(
-                item = item,
-                routes = emptyList(),
-                related = emptyList(),
-            )
-        }
-        DetailSource.Library -> {
-            // 片库条目：直接用 item 本身的信息，剧集在 load 时已解析好
-            val entries = libraryEntries ?: (repo.state.value as? LibraryRepository.LibraryState.Ready)?.entries
-            val entry = com.reelix.app.data.alist.AlistLibraryBuilder.find(entries.orEmpty(), item)
-            MediaDetail(
-                item = entry?.item?.copy(matchedResourcePath = item.matchedResourcePath, matchedResourceName = item.matchedResourceName) ?: item,
-                routes = entry?.let { com.reelix.app.data.alist.AlistLibraryBuilder.toPlayRoutes(it, item.sourceId) }.orEmpty(),
-                related = entries.orEmpty()
-                    .filter { it.item.id != item.id }
-                    .take(8)
-                    .map { it.item },
-            )
-        }
-        // 2026-11-09：既不来自在线源、也不来自片库（理论上不该发生）。
-        // 原来这里退回 buildMockDetail() 造一份带测试流的假详情；
-        // 演示数据移除后，只返回 item 本身、没有线路 —— 详情页会显示"无剧集"。
-        else -> MediaDetail(item = item, routes = emptyList(), related = emptyList())
-    }
-}
-
 
 /** 片库线路名（内部标识，同上） */
 private object LibraryRouteNames {

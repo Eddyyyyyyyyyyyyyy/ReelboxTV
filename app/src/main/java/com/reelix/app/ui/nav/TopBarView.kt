@@ -88,6 +88,9 @@ class TopBarView(
 
     fun setCurrent(destination: TopDest) {
         current = destination
+        // 只有首页顶部有全屏 Hero 大图需要暗角衬托文字；片库/在线/搜索顶部是纯色背景，
+        // 保留半透明渐变会在导航栏底边产生明显的分层色差。
+        shade.visibility = if (destination == TopDest.HOME) VISIBLE else GONE
         items.values.forEach { it.cancelFocusSwitch() }
         configureFocusLinks()
         items.values.forEach { it.style() }

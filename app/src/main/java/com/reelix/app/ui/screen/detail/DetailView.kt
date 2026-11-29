@@ -46,7 +46,7 @@ import com.reelix.app.ui.component.vDp
 import com.reelix.app.R
 import com.reelix.app.player.EpisodeOrderSession
 import com.reelix.app.player.EpisodeFocusSession
-import com.reelix.app.player.episodePresentation
+import com.reelix.app.ui.component.sortedEpisodeCards
 import com.reelix.app.player.episodeKey
 import com.reelix.app.player.matchRouteEpisode
 import com.reelix.app.player.RouteEpisodeMatch
@@ -951,7 +951,7 @@ class DetailView(
             val current = if (record == null) null else if (item.fromLibrary) {
                 episodes.singleOrNull { it.playId == record.sourceId }?.index
             } else if (record.routeName == route?.name) record.episodeIndex else null
-            val shown = episodePresentation(episodes, reversed)
+            val shown = sortedEpisodeCards(episodes, reversed)
             val preferred = if (item.fromLibrary || routeSelectionActive) resume?.let(::episodeKey) else null
             val select = shown.indexOfFirst { if (preferred != null) episodeKey(it) == preferred else it.index == (current ?: item.lastEpisode) }.coerceAtLeast(0)
             episodeRow.submit(shown, current, item.progress, select)
@@ -1786,8 +1786,9 @@ private class DetailBackdropView(context: Context) : FrameLayout(context) {
         if (episodeFocused == focused) return
         episodeFocused = focused
         blurred.animate().cancel(); episodeDim.animate().cancel()
-        blurred.animate().alpha(if (focused && blurred.drawable != null) 1f else 0f).setDuration(180).start()
-        episodeDim.animate().alpha(if (focused) 1f else 0f).setDuration(180).start()
+        // 全屏模糊/压暗层不做 alpha 动画：4K 面板上每帧都要重绘整屏，焦点切换会直接掉帧。
+        blurred.alpha = if (focused && blurred.drawable != null) 1f else 0f
+        episodeDim.alpha = if (focused) 1f else 0f
         if (focused) prepareBlur()
     }
 
@@ -1821,7 +1822,7 @@ private class DetailBackdropView(context: Context) : FrameLayout(context) {
             DetailBlurCache.put(key, result)
             if (blurKey == key && isAttachedToWindow) {
                 blurred.setImageBitmap(result)
-                if (episodeFocused) blurred.animate().alpha(1f).setDuration(180).start()
+                if (episodeFocused) blurred.alpha = 1f
             }
         }
     }

@@ -11,6 +11,7 @@
 /_shots/
 /local.properties
 /.alist_token
+/.workbuddy/
 /.env
 /.env.*
 *.iml

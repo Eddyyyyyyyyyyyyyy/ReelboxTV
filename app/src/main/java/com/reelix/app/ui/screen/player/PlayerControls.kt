@@ -310,7 +310,7 @@ private fun BoxScope.ControlBar(
     })
     val networkText = when (playerNetworkState(isPlaying, transferActivity, networkBps)) {
         PlayerNetworkState.PAUSED -> "0.0 MB/s"
-        PlayerNetworkState.CONNECTING -> "0.0 MB/s"
+        PlayerNetworkState.CONNECTING -> stringResource(R.string.player_network_connecting)
         PlayerNetworkState.DOWNLOADING -> formatSpeed(networkBps)
         PlayerNetworkState.NO_DOWNLOAD -> "0.0 MB/s"
         PlayerNetworkState.LOCAL -> "0.0 MB/s"
