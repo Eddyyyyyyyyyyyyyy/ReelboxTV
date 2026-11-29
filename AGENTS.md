@@ -102,6 +102,13 @@
 
 接外部 API（Alist / TVBox / 刮削）之前，先用 mock 数据把 UI 和状态流转跑通。
 
+### 3.9 选集/线路定位只用对象或 episodeKey
+
+- 详情页渲染与播放路径必须共用同一份 `MediaDetail`，不要在播放时重新 `buildDetail` 或各自 `copy` 后反推下标。
+- 播放目标（`PlayingTarget`）携带用户点中的 `PlayRoute` / `Episode` 对象；下标只作播放器内部切换的辅助值。
+- 显示排序（按洗后编号）只影响卡片顺序，不改变 `route.episodes` 的存储顺序；跨列表定位统一用 `episodeKey`（flag|playId|index）。
+- 缺线路时把线路补进播放目标，不允许退回“空线路”让播放器黑屏。
+
 ---
 
 ## 四、代码风格

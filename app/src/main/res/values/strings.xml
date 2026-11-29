@@ -177,6 +177,8 @@
     <string name="player_vlc_failed">VLC 播放失败，可在面板中切回 ExoPlayer 或更换资源</string>
     <string name="player_engines_exhausted">这条线路打不开：Exo、VLC、系统播放器都试过了\n链接可能已失效或需要登录网盘，换一条线路试试。</string>
     <string name="player_transfer_connecting">连接中</string>
+    <string name="player_network_connecting">连接中</string>
+    <string name="player_episode_missing">无法定位到所选选集，请返回详情页重试</string>
     <string name="player_transfer_local">本地播放</string>
     <string name="player_transfer_idle">暂无下载</string>
     <string name="player_transfer_unavailable">网速无法统计</string>

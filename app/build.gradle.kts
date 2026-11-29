@@ -23,8 +23,8 @@ android {
         applicationId = "com.reelix.app"
         minSdk = 21
         targetSdk = 34
-        versionCode = 95
-        versionName = "0.3.71"
+        versionCode = 96
+        versionName = "0.3.72"
         if (coexistTest) {
             applicationIdSuffix = ".test"
             versionNameSuffix = "-test"
@@ -181,7 +181,7 @@ dependencies {
     testImplementation("org.json:json:20240303")
 }
 
-// Release APK 统一落到项目根目录 dist/，文件名带版本，避免每次手工复制。
+// Release 与 Debug APK 统一落到项目根目录 dist/，文件名带版本，避免每次手工复制。
 val releaseVersionName = android.defaultConfig.versionName ?: "dev"
 val releaseVersionCode = android.defaultConfig.versionCode ?: 0
 tasks.register<Copy>("copyReleaseApkToDist") {
@@ -193,6 +193,18 @@ tasks.register<Copy>("copyReleaseApkToDist") {
     }
     rename { "Reelbox-$releaseVersionName$suffix-vc$releaseVersionCode.apk" }
 }
+tasks.register<Copy>("copyDebugApkToDist") {
+    from(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
+    into(rootProject.layout.projectDirectory.dir("dist"))
+    val suffix = buildString {
+        append("-debug")
+        if (coexistTest) append("-test")
+    }
+    rename { "Reelbox-$releaseVersionName$suffix-vc$releaseVersionCode.apk" }
+}
 tasks.matching { it.name == "assembleRelease" }.configureEach {
     finalizedBy("copyReleaseApkToDist")
+}
+tasks.matching { it.name == "assembleDebug" }.configureEach {
+    finalizedBy("copyDebugApkToDist")
 }

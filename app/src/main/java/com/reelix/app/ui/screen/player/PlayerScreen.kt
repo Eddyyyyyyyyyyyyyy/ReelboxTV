@@ -52,11 +52,13 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.reelix.app.R
 import com.reelix.app.data.model.Episode
+import com.reelix.app.data.model.PlayRoute
 import com.reelix.app.data.model.MediaDetail
 import com.reelix.app.player.PlayerFactory
 import com.reelix.app.player.DecoderMode
 import com.reelix.app.player.*
 import com.reelix.app.ui.component.KeyRouting
+import com.reelix.app.ui.component.sortedEpisodeCards
 import androidx.compose.ui.text.style.TextAlign
 import com.reelix.app.ui.theme.RxRadius
 import com.reelix.app.ui.component.FocusLevel
@@ -91,6 +93,10 @@ fun PlayerScreen(
     detail: MediaDetail,
     initialRouteIndex: Int = 0,
     initialEpisodeIndex: Int = 0,
+    /** 从详情页点进来的那条线路；优先按名字匹配，避免下标错位。 */
+    initialRoute: PlayRoute? = null,
+    /** 从详情页点进来的那一集；优先于下标，避免排序/快照不一致时播错集。 */
+    initialEpisode: Episode? = null,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     defaultDecoder: DecoderMode = DecoderMode.AUTO,
@@ -126,15 +132,26 @@ fun PlayerScreen(
     loadResumePosition: (suspend () -> ResumePoint?)? = null,
     /** 保存进度回调（节流由仓库负责，这里每 3 秒调一次即可） */
     onSaveProgress: (suspend (episodeIndex: Int, episodeName: String, routeName: String, positionMs: Long, durationMs: Long, finished: Boolean) -> Unit)? = null,
+    /** 退出播放页时用于异步落库的作用域启动器（通常由 PlaybackViewModel 提供） */
+    launchExitSave: ((suspend () -> Unit) -> Unit)? = null,
+    /** 地址解析成功后做一次小范围 Range 预取，提前把代理/网络预热。 */
+    warmUpPlayback: ((url: String, headers: Map<String, String>) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    var routeIndex by remember { mutableStateOf(initialRouteIndex) }
+    var routeIndex by remember {
+        mutableStateOf(
+            initialRoute?.let { route -> detail.routes.indexOfFirst { it.name == route.name } }
+                ?.takeIf { it >= 0 }
+                ?: initialRouteIndex
+        )
+    }
     var episode by remember {
         mutableStateOf(
-            detail.routes.getOrNull(initialRouteIndex)
-                ?.episodes?.getOrNull(initialEpisodeIndex)
+            initialEpisode
+                ?: detail.routes.getOrNull(initialRouteIndex)
+                    ?.episodes?.getOrNull(initialEpisodeIndex)
         )
     }
 
@@ -153,6 +170,8 @@ fun PlayerScreen(
         if (externalError != null) error = externalError
     }
     var isResolving by remember { mutableStateOf(false) }
+    /** 地址已拿到，但首帧还没出来；这段时间继续显示提示，避免"黑屏无反馈"。 */
+    var awaitingFirstFrame by remember { mutableStateOf(false) }
 
     // 开始缓冲的时间戳，用于「卡住太久」的提示
     var bufferingSince by remember { mutableLongStateOf(0L) }
@@ -248,11 +267,10 @@ fun PlayerScreen(
     /**
      * 离开播放页前的收尾。
      *
-     * 为什么用 GlobalScope 而不是 rememberCoroutineScope：
+     * 为什么不直接用 rememberCoroutineScope：
      *  `exitWithSave()` 之后马上 `onBack()`，页面被移出组合，
      *  rememberCoroutineScope 会**立刻取消**，导致写入还没落库就断了。
-     *  这是实测发现"退出后进度丢失"的根因。
-     *  进度写入量极小（单条 upsert），用进程级作用域最稳。
+     *  优先交给上层 ViewModel 的 `launchExitSave`（`viewModelScope + NonCancellable`）执行。
      */
     fun exitWithSave() {
         val pos = runCatching { player.currentPosition }.getOrDefault(0L)
@@ -264,12 +282,19 @@ fun PlayerScreen(
 
         if (dur > 0 && pos > 0) {
             AndroidLog.d(TAG, "exitWithSave: ep=$epIdx pos=$pos dur=$dur cb=${cb != null}")
-            kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val saveTask: suspend () -> Unit = {
                 runCatching {
                     cb?.invoke(epIdx, epName, rName, pos, dur, pos >= dur - 5_000)
                 }.onFailure {
                     AndroidLog.e(TAG, "saveProgress 回调失败", it)
                 }
+            }
+            if (launchExitSave != null) {
+                launchExitSave(saveTask)
+            } else {
+                kotlinx.coroutines.CoroutineScope(
+                    kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+                ).launch(kotlinx.coroutines.NonCancellable) { saveTask() }
             }
         }
         player.pause()
@@ -337,6 +362,11 @@ fun PlayerScreen(
             }
             override fun onVideoSizeChanged() {
                 videoResolution = player.videoResolution
+            }
+            override fun onFirstFrameRendered() {
+                if (!awaitingFirstFrame) return
+                awaitingFirstFrame = false
+                bufferingSince = 0L
             }
 
             override fun onPlaybackStateChanged(state: Int) {
@@ -474,7 +504,13 @@ fun PlayerScreen(
 
     // ---- ② 换集 / 换线路时重新加载 ----
     LaunchedEffect(player, routeIndex, episode?.playId) {
-        val ep = episode ?: return@LaunchedEffect
+        val ep = episode ?: run {
+            // 播放目标里没有可用选集（例如详情数据还没带上线路）：明确报错，不能黑屏干等。
+            awaitingFirstFrame = false
+            error = context.getString(R.string.player_episode_missing)
+            return@LaunchedEffect
+        }
+        awaitingFirstFrame = false
         // 新选择必须从干净的错误状态开始，否则换线路仍会显示上一条的失败。
         error = null
 
@@ -509,6 +545,7 @@ fun PlayerScreen(
                 ?: context.getString(R.string.player_no_url)
             return@LaunchedEffect
         }
+        warmUpPlayback?.invoke(resolvedUrl, episode?.headers ?: ep.headers)
 
         val drmScheme = (resolvedEpisode.drmScheme ?: ep.drmScheme ?: episode?.drmScheme)
             ?.trim()?.takeIf { it.isNotEmpty() }
@@ -542,6 +579,8 @@ fun PlayerScreen(
         durationMs = 0
         bufferedMs = 0
         positionMs = restore?.positionMs ?: 0
+        // 地址已经拿到，但首帧还没渲染：继续给用户一个明确的「正在打开画面」状态。
+        awaitingFirstFrame = true
         player.prepare(resolvedUrl, episode?.headers ?: ep.headers, restore)
         player.setPlaybackSpeed(speed)
         android.util.Log.i("ReelixPlayback", "episode=${ep.index} route=$routeIndex engine=$engineKind decoder=$decoderMode restored=${restore?.positionMs ?: 0}")
@@ -773,7 +812,7 @@ fun PlayerScreen(
             val routeOptionKeys = playerRouteOptionKeys(detail.routes)
             buildList {
                 val canonical = detail.routes.getOrNull(routeIndex)?.episodes.orEmpty()
-                val eps = episodePresentation(canonical, episodesReversed)
+                val eps = sortedEpisodeCards(canonical, episodesReversed)
                 if (eps.size > 1) {
                     add(
                         PlayerMenuItem(
@@ -1059,8 +1098,12 @@ fun PlayerScreen(
         // ★ 2026-11-07：从"一个 spinner + 一句固定文案"升级成"阶段 + 计时 + 超时判定"。
         //   原来的问题是解析可能走到 WebView 嗅探（3~15 秒），期间界面毫无变化，
         //   用户分不清"正在解析"和"已经卡死"。现在超过 10 秒会直接给出结论。
-        if (isResolving) {
-            ResolveOverlay(stage = resolveStage, startedAt = resolveStartedAt)
+        if (isResolving || (awaitingFirstFrame && error == null)) {
+            ResolveOverlay(
+                stage = resolveStage,
+                startedAt = resolveStartedAt,
+                opening = !isResolving,
+            )
         }
 
         // ---- 错误提示 ----
@@ -1147,7 +1190,7 @@ private fun engineDisplayName(context: android.content.Context, kind: EngineKind
  * 用户无法判断"在解析"还是"卡死了"。超过 10 秒就直接给结论，让他按 BACK 换线路。
  */
 @Composable
-private fun ResolveOverlay(stage: String?, startedAt: Long) {
+private fun ResolveOverlay(stage: String?, startedAt: Long, opening: Boolean = false) {
     var elapsedMs by remember { mutableLongStateOf(0L) }
     LaunchedEffect(startedAt) {
         val base = if (startedAt > 0L) startedAt else System.currentTimeMillis()
@@ -1167,7 +1210,7 @@ private fun ResolveOverlay(stage: String?, startedAt: Long) {
             )
             Spacer(Modifier.height(14.dp))
             Text(
-                text = stringResource(R.string.player_resolving),
+                text = if (opening) "地址已获取，正在打开画面" else stringResource(R.string.player_resolving),
                 style = RxType.CardMeta,
                 color = RxColors.TextSecondary
             )
@@ -1186,7 +1229,7 @@ private fun ResolveOverlay(stage: String?, startedAt: Long) {
             if (slow) {
                 Spacer(Modifier.height(14.dp))
                 Text(
-                    text = "这条线路可能有问题，按 BACK 换一条",
+                    text = if (opening) "画面仍未就绪：可按 BACK 换线路或换内核" else "这条线路可能有问题，按 BACK 换一条",
                     style = RxType.CardMeta.copy(fontSize = 12.sp),
                     color = RxColors.Accent
                 )

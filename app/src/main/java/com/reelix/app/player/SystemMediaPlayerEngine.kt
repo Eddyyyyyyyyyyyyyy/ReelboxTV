@@ -80,6 +80,8 @@ internal class SystemMediaPlayerEngine(private val context: Context) : PlaybackE
             when (what) {
                 android.media.MediaPlayer.MEDIA_INFO_BUFFERING_START -> changeState(Player.STATE_BUFFERING)
                 android.media.MediaPlayer.MEDIA_INFO_BUFFERING_END -> changeState(Player.STATE_READY)
+                android.media.MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START ->
+                    listeners.forEach { it.onFirstFrameRendered() }
             }
             true
         }

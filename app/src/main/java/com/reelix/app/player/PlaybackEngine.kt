@@ -78,6 +78,8 @@ interface PlaybackEngine {
         fun onPlaybackStateChanged(state: Int) {}
         fun onPlayerError(error: PlaybackException) {}
         fun onVideoSizeChanged() {}
+        /** 第一帧画面真正渲染出来；用于结束「正在打开画面」遮罩。 */
+        fun onFirstFrameRendered() {}
     }
 }
 

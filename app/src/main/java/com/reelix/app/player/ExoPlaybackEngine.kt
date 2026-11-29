@@ -87,6 +87,9 @@ class ExoPlaybackEngine(private val context: Context, mode: DecoderMode) : Playb
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 listeners.toList().forEach { it.onVideoSizeChanged() }
             }
+            override fun onRenderedFirstFrame() {
+                listeners.toList().forEach { it.onFirstFrameRendered() }
+            }
             override fun onIsPlayingChanged(playing: Boolean) { listeners.toList().forEach { it.onIsPlayingChanged(playing) } }
             override fun onPlaybackStateChanged(state: Int) { listeners.toList().forEach { it.onPlaybackStateChanged(state) } }
             override fun onPlayerError(error: PlaybackException) { listeners.toList().forEach { it.onPlayerError(error) } }
