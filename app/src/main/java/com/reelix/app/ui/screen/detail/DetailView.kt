@@ -46,6 +46,9 @@ import com.reelix.app.ui.component.vDp
 import com.reelix.app.R
 import com.reelix.app.player.EpisodeOrderSession
 import com.reelix.app.player.EpisodeFocusSession
+import com.reelix.app.player.resolveInitialEpisodeSelectIndex
+import com.reelix.app.player.resolveInitialRouteIndex
+import com.reelix.app.player.shouldRestoreInitialRoute
 import com.reelix.app.ui.component.sortedEpisodeCards
 import com.reelix.app.player.episodeKey
 import com.reelix.app.player.matchRouteEpisode
@@ -420,8 +423,8 @@ class DetailView(
     private val episodeRow: EpisodeRowView = EpisodeRowView(
         context = context,
         onPlay = { ep ->
-            // 记住是从哪张选集卡进的播放器，返回时把焦点还给这张卡。
-            detail?.item?.id?.let { EpisodeFocusSession.remember(it, episodeKey(ep)) }
+            // 记住是从哪张选集卡（含线路与目录）进的播放器，无论成功或失败，返回时都把焦点还给这张卡。
+            detail?.item?.id?.let { EpisodeFocusSession.remember(it, episodeKey(ep), currentRoute()?.name, folder) }
             playbackRoute()?.let { onPlay(it, ep) }
         },
         onExitUp = { onEpisodeUp() },
@@ -528,6 +531,7 @@ class DetailView(
 
     private var detail: MediaDetail? = null
     private var routeIndex: Int = 0
+    private var initialRouteRestored: Boolean = false
     private var finished: Boolean = false
     private var routeSelectionActive = false
     private var routeEpisode: Episode? = null
@@ -838,19 +842,29 @@ class DetailView(
         this.finished = finished
         routesLoading = loadingRoutes
         watchProgress = progressRecord
+        val focusTarget = EpisodeFocusSession.lastTarget(item.id)
         if (isNew) {
             sectionPopupEpoch++
             sectionPopup?.dismiss()
             sectionPopup = null
+            initialRouteRestored = false
             routeSelectionActive = false
             routeEpisode = null
             routeAnchor = null
             routeMatchMessage = null
-            routeIndex = if (item.fromLibrary) 0
-                else restoredRouteIndex(detail.routes, progressRecord?.routeName)
+            routeIndex = 0
             folder = null
             selectedVersion = null
             pendingVersionKey = null
+        }
+        if (shouldRestoreInitialRoute(initialRouteRestored, routeSelectionActive, detail.routes.size)) {
+            routeIndex = resolveInitialRouteIndex(
+                routes = detail.routes,
+                focusTarget = focusTarget,
+                progressRouteName = progressRecord?.routeName,
+                fromLibrary = item.fromLibrary,
+            )
+            initialRouteRestored = true
         }
         routeIndex = routeIndex.coerceIn(0, (detail.routes.size - 1).coerceAtLeast(0))
 
@@ -882,7 +896,8 @@ class DetailView(
         sections = if (item.fromLibrary) librarySections(item.sourceId, currentRoute()?.episodes.orEmpty()) else emptyList()
         if (sections.none { it.id == folder }) folder = null
         if (isNew && sections.isNotEmpty()) folder =
-            sections.firstOrNull { item.matchedResourcePath in it.paths }?.id
+            sections.firstOrNull { it.id == focusTarget?.folderId }?.id
+                ?: sections.firstOrNull { item.matchedResourcePath in it.paths }?.id
                 ?: sections.firstOrNull { item.preferredResourcePath in it.paths }?.id
                 ?: sections.firstOrNull { watchProgress?.sourceId in it.paths }?.id
                 ?: sections.firstOrNull { it.tags.first().kind == LibrarySectionKind.SEASON }?.id
@@ -953,7 +968,13 @@ class DetailView(
             } else if (record.routeName == route?.name) record.episodeIndex else null
             val shown = sortedEpisodeCards(episodes, reversed)
             val preferred = if (item.fromLibrary || routeSelectionActive) resume?.let(::episodeKey) else null
-            val select = shown.indexOfFirst { if (preferred != null) episodeKey(it) == preferred else it.index == (current ?: item.lastEpisode) }.coerceAtLeast(0)
+            val select = resolveInitialEpisodeSelectIndex(
+                shown = shown,
+                focusEpisodeKey = pendingEpisodeFocusKey ?: focusTarget?.episodeKey,
+                preferredEpisodeKey = preferred,
+                currentEpisodeIndex = current,
+                lastEpisodeIndex = item.lastEpisode,
+            )
             episodeRow.submit(shown, current, item.progress, select)
             pendingVersionKey?.let { episodeRow.selectKey(it); pendingVersionKey = null }
             shown.firstOrNull { com.reelix.app.player.episodeKey(it) == episodeRow.selectedKey() }
@@ -1292,6 +1313,7 @@ class DetailView(
             else currentRoute()?.episodes?.firstOrNull { episodeKey(it) == episodeRow.selectedKey() }
         routeAnchor = source
         val match = source?.let { matchRouteEpisode(it, routes[index].episodes) } ?: RouteEpisodeMatch.Absent
+        initialRouteRestored = true
         routeSelectionActive = true
         routeEpisode = (match as? RouteEpisodeMatch.Unique)?.episode
         routeMatchMessage = when (match) {

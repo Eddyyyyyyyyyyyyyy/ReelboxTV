@@ -229,7 +229,7 @@ fun PlayerScreen(
             attempted = tracker.attempted + player.kind + next,
             switching = true,
         )
-        engineResume = mergeFallbackResume(engineResume, runCatching { player.snapshot() }.getOrNull())
+        engineResume = mergePendingResume(engineResume, runCatching { player.snapshot() }.getOrNull(), pendingSeekMs)
         error = null
         android.util.Log.w(TAG, "${player.kind} 播放失败，切换到 $next", cause)
         // 轻提示：让用户知道内核被自动切换了，几秒后消失。
@@ -572,7 +572,7 @@ fun PlayerScreen(
         } else {
             tracker.copy(attempted = tracker.attempted + player.kind, switching = false)
         }
-        val restore = engineResume
+        val restore = mergePendingResume(engineResume, null, pendingSeekMs)
         engineResume = null
         networkStatus = TransferStatus()
         videoResolution = null
@@ -610,9 +610,9 @@ fun PlayerScreen(
     }
 
     // ---- ③ READY 后执行续播 seek ----
-    // pendingSeek 往往在 prepare() 之前就设置好，此时播放器还没进入 READY；
-    // 只监听 durationMs 变化会漏掉 READY 时机，导致续播点被丢掉。
-    LaunchedEffect(pendingSeekMs) {
+    // ★ 必须把 player 放进 key：Exo 兜底切到 VLC 或手动换内核时 player 实例会替换，
+    //   若只监听 pendingSeekMs，协程会继续轮询已释放的旧引擎，导致 VLC 永远从头播。
+    LaunchedEffect(player, pendingSeekMs) {
         val target = pendingSeekMs ?: return@LaunchedEffect
         var waitedMs = 0L
         while (pendingSeekMs == target) {
@@ -623,7 +623,9 @@ fun PlayerScreen(
                 } else {
                     target
                 }.coerceAtLeast(0)
-                player.seekTo(seekTarget)
+                if (shouldSeekToResumePosition(player.currentPosition, seekTarget)) {
+                    player.seekTo(seekTarget)
+                }
                 pendingSeekMs = null
                 break
             }
@@ -884,7 +886,7 @@ fun PlayerScreen(
                                 key = "decoder:$m",
                                 onClick = {
                                     if (decoderMode != m) {
-                                        engineResume = player.snapshot()
+                                        engineResume = mergePendingResume(engineResume, player.snapshot(), pendingSeekMs)
                                         decoderMode = m
                                     }
                                 },
@@ -954,7 +956,7 @@ fun PlayerScreen(
                                     // 否则自动兜底后用户无法用菜单纠正选中态。
                                     preferredEngineKind = kind
                                     if (engineKind != kind) {
-                                        engineResume = player.snapshot()
+                                        engineResume = mergePendingResume(engineResume, player.snapshot(), pendingSeekMs)
                                         fallbackTracker.value = PlaybackFallbackTracker()
                                         engineKind = kind
                                     }
@@ -970,7 +972,7 @@ fun PlayerScreen(
                             onClick = {
                                 preferredEngineKind = EngineKind.SYSTEM
                                 if (engineKind != EngineKind.SYSTEM) {
-                                    engineResume = player.snapshot()
+                                    engineResume = mergePendingResume(engineResume, player.snapshot(), pendingSeekMs)
                                     fallbackTracker.value = PlaybackFallbackTracker()
                                     engineKind = EngineKind.SYSTEM
                                 }
@@ -1163,18 +1165,6 @@ private const val TAG = "ReelixPlayer"
  * 本地 4K 片源实测 2 秒左右就绪，15 秒足够容下慢速源，又不至于让用户对着黑屏干等。
  */
 private const val ENGINE_STALL_TIMEOUT_MS = 15_000L
-
-/**
- * 画面比例按钮必须真的改变 PlayerView 的缩放，不能在界面上只换文字。
- * CROP 保持铺满并居中裁切；ORIGINAL 用 100% 原尺寸。
- */
-@OptIn(UnstableApi::class)
-private fun aspectResizeMode(mode: AspectMode): Int = when (mode) {
-    AspectMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-    AspectMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-    AspectMode.CROP -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-    AspectMode.ORIGINAL -> AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH
-}
 
 /** 内核名称：菜单与"已自动切换"提示共用，避免两处文案不一致。 */
 private fun engineDisplayName(context: android.content.Context, kind: EngineKind): String =

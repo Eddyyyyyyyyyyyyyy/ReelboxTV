@@ -646,6 +646,12 @@ class NativeSettingsView(
             NativeSettingsSection.ABOUT -> {
                 info("version") { context.getString(R.string.settings_app_version) + "  " + state.version }
                 info("package") { context.getString(R.string.settings_app_name) + "  " + context.getString(R.string.app_name) }
+                val crashStore = com.reelix.app.data.log.CrashLogStore.forContext(context)
+                row("crash-logs", R.string.settings_crash_logs, {
+                    context.getString(R.string.settings_crash_logs_count, crashStore.listEntries().size)
+                }) {
+                    showCrashLogsDialog(crashStore)
+                }
             }
             NativeSettingsSection.AUTH -> authPage()
         }
@@ -1988,6 +1994,89 @@ class NativeSettingsView(
             topMargin = context.vDp(16)
         })
         showModal(modal, "phone") { hint.requestFocus() }
+    }
+
+    private fun showCrashLogsDialog(crashStore: com.reelix.app.data.log.CrashLogStore) {
+        val (modal, content) = settingsDialog(context, context.getString(R.string.settings_crash_logs))
+        var entries = crashStore.listEntries()
+        var index = 0
+
+        val headerView = context.textView("", 15f, ViewTheme.textSecondary)
+        content.addView(headerView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.vDp(8)
+        })
+
+        val logText = context.textView("", 14f, ViewTheme.textPrimary).apply {
+            typeface = android.graphics.Typeface.MONOSPACE
+            setLineSpacing(0f, 1.25f)
+        }
+        val logScroll = ScrollView(context).apply {
+            isFocusable = true
+            isFocusableInTouchMode = true
+            background = roundedBackground(ViewTheme.surfaceElevated, context.vDp(8))
+            setPadding(context.vDp(14), context.vDp(12), context.vDp(14), context.vDp(12))
+            addView(logText, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        content.addView(logScroll, LayoutParams(LayoutParams.MATCH_PARENT, context.vDp(280)).apply {
+            bottomMargin = context.vDp(14)
+        })
+
+        val buttons = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        lateinit var prevBtn: TextView
+        lateinit var nextBtn: TextView
+        lateinit var clearBtn: TextView
+        lateinit var closeBtn: TextView
+
+        fun refresh() {
+            if (entries.isEmpty()) {
+                headerView.visibility = GONE
+                logText.text = context.getString(R.string.settings_crash_logs_empty)
+                prevBtn.visibility = GONE
+                nextBtn.visibility = GONE
+                clearBtn.visibility = GONE
+            } else {
+                index = index.coerceIn(0, entries.lastIndex)
+                val entry = entries[index]
+                headerView.visibility = VISIBLE
+                headerView.text = "${index + 1} / ${entries.size} · ${entry.fileName}"
+                logText.text = entry.content
+                logScroll.scrollTo(0, 0)
+                val multi = entries.size > 1
+                prevBtn.visibility = if (multi) VISIBLE else GONE
+                nextBtn.visibility = if (multi) VISIBLE else GONE
+                clearBtn.visibility = VISIBLE
+            }
+            refreshBindings()
+        }
+
+        prevBtn = dialogActionButton(buttons, R.string.settings_crash_logs_prev) {
+            if (entries.isNotEmpty()) {
+                index = (index - 1 + entries.size) % entries.size
+                refresh()
+            }
+        }
+        nextBtn = dialogActionButton(buttons, R.string.settings_crash_logs_next) {
+            if (entries.isNotEmpty()) {
+                index = (index + 1) % entries.size
+                refresh()
+            }
+        }
+        clearBtn = dialogActionButton(buttons, R.string.settings_crash_logs_clear) {
+            crashStore.clearAll()
+            entries = emptyList()
+            refresh()
+            closeBtn.requestFocus()
+        }
+        closeBtn = dialogActionButton(buttons, R.string.settings_crash_logs_close) {
+            modal.dismiss()
+        }
+        content.addView(buttons, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        refresh()
+        showModal(modal, "crash-logs") { closeBtn.requestFocus() }
     }
 
     private fun showModal(modal: Dialog, origin: String, onShow: () -> Unit) {

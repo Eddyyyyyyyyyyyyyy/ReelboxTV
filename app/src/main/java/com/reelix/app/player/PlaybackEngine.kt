@@ -37,6 +37,49 @@ internal fun mergeFallbackResume(previous: PlaybackResume?, current: PlaybackRes
     )
 }
 
+/**
+ * 切换内核或解码器时，如果旧内核还没起播成功（positionMs == 0），
+ * 必须把尚未消费的续播点 [pendingSeekMs] 带给新内核，避免切到 VLC 后从头开始播。
+ */
+internal fun mergePendingResume(
+    previous: PlaybackResume?,
+    current: PlaybackResume?,
+    pendingSeekMs: Long?,
+): PlaybackResume? {
+    val merged = mergeFallbackResume(previous, current)
+    val pending = pendingSeekMs?.takeIf { it > 0L } ?: return merged
+    return when {
+        merged == null -> PlaybackResume(positionMs = pending, playWhenReady = true, audio = null)
+        merged.positionMs <= 0L -> merged.copy(positionMs = pending)
+        else -> merged
+    }
+}
+
+/**
+ * 只有当 VLC 已声明可 seek 且拿到有效总时长时，才把延迟续播点转为可执行的 seek 目标。
+ * 过早调用 setTime 在网络流 / MKV 上容易被 demuxer 忽略并丢失续播点。
+ */
+internal fun resolveVlcPendingSeekTarget(
+    pendingMs: Long?,
+    seekable: Boolean,
+    durationMs: Long,
+    currentMs: Long,
+): Long? {
+    val target = pendingMs?.takeIf { it > 0L } ?: return null
+    if (!seekable || durationMs <= 0L) return null
+    val clamped = if (durationMs > 5_000L) target.coerceAtMost(durationMs - 5_000L) else target
+    return clamped.coerceAtLeast(0L)
+}
+
+/**
+ * 若当前进度已经落在目标续播点 3 秒内（例如 VLC 的 :start-time 已生效），
+ * 不再重复 seek，避免二次缓冲卡顿。
+ */
+internal fun shouldSeekToResumePosition(currentPositionMs: Long, targetPositionMs: Long): Boolean {
+    if (targetPositionMs <= 0L) return false
+    return kotlin.math.abs(currentPositionMs - targetPositionMs) > 3_000L
+}
+
 /** Common controls own episode/skip/progress logic; native engines own only playback and surfaces. */
 interface PlaybackEngine {
     val kind: EngineKind

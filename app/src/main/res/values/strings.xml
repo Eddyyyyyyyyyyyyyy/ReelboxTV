@@ -447,6 +447,13 @@
     <string name="settings_app_version">应用版本</string>
     <string name="settings_application_id">应用标识</string>
     <string name="settings_app_name">应用名称</string>
+    <string name="settings_crash_logs">最近崩溃日志</string>
+    <string name="settings_crash_logs_count">%1$d 条</string>
+    <string name="settings_crash_logs_empty">暂无崩溃日志。</string>
+    <string name="settings_crash_logs_prev">上一条</string>
+    <string name="settings_crash_logs_next">下一条</string>
+    <string name="settings_crash_logs_clear">清空</string>
+    <string name="settings_crash_logs_close">关闭</string>
     <string name="settings_tmdb_enable">启用 TMDB 海报与资料</string>
     <string name="exit_confirm_title">退出 Reelbox？</string>
     <string name="exit_confirm_message">按确认退出应用，再按一次返回取消。</string>

@@ -53,6 +53,10 @@ class PosterGridView(
     private var restoreViewport = true
     private var pendingFocus = false
     private var submission = 0
+    /** 恢复焦点的重试令牌；重新发起或页面销毁时作废旧循环。 */
+    private var focusRetryToken: Any? = null
+    /** 恢复请求发起后用户是否自己按过键；按过就不再抢焦点。 */
+    private var userKeySinceRestore = false
 
     /**
      * 是否允许网格在数据提交/重排后**主动**抢焦点。
@@ -294,7 +298,7 @@ class PosterGridView(
                     grid.setSelectedPosition(target)
                     restoreViewport = false
                 }
-                if (autoFocusEnabled && (pendingFocus || (hadFocus && grid.hasFocus()))) {
+                if (shouldFocusOnCommit(pendingFocus, autoFocusEnabled, hadFocus, grid.hasFocus())) {
                     android.util.Log.i(
                         "FocusTrace",
                         "PosterGrid -> focusPosition($target) 抢焦点 " +
@@ -323,16 +327,108 @@ class PosterGridView(
     }
 
     fun restoreFocus(fallback: Int) {
+        // 调用方（例如首页的返回重试循环）可能每 120ms 调一次；
+        // 已经在恢复中就只更新目标，不重启循环，否则会把按帧聚焦反复打断。
+        if (pendingFocus && focusRetryToken != null) {
+            memory.index = if (memory.key == null) fallback else memory.index
+            return
+        }
         val items = host.adapter?.currentList.orEmpty()
         memory.index = if (memory.key == null) fallback else memory.index
-        pendingFocus = items.isEmpty()
-        if (items.isNotEmpty()) focusPosition(restoredPosterPosition(items.map { it.key }, memory.key, memory.index))
+        // ★ 恢复请求一律先记账：列表可能还没提交，也可能视图还没挂上窗口。
+        //   只置 pendingFocus、不留重试，就会出现“请求被静默丢弃、焦点落到第一个可聚焦项”。
+        pendingFocus = true
+        userKeySinceRestore = false
+        val target = if (items.isEmpty()) {
+            memory.index.coerceAtLeast(0)
+        } else {
+            restoredPosterPosition(items.map { it.key }, memory.key, memory.index)
+        }
+        android.util.Log.i(
+            "FocusTrace",
+            "PosterGrid.restoreFocus index=${memory.index} key=${memory.key} " +
+                "tiles=${items.size} target=$target",
+        )
+        focusWithRetry(target, attempt = 0)
+    }
+
+    /**
+     * 等页面就绪后再恢复焦点，并以“焦点真的落在卡片上”为准校验。
+     *
+     * 分两段，避免和 [focusTileAt] 内部的按帧重试互相打断：
+     * - 就绪阶段：视图没挂窗口或列表还没提交，每 60ms 复查，最多约 2 秒；
+     * - 校验阶段：只发一次聚焦，700ms 后确认；没成功再发一次，最多 3 轮。
+     */
+    private fun focusWithRetry(target: Int, attempt: Int) {
+        val token = Any()
+        focusRetryToken = token
+        // 用户已经自己按键操作了（例如搜索页左侧筛选栏）：恢复请求作废，
+        // 否则重试会把焦点从用户手里抢回海报墙。
+        if (userKeySinceRestore) {
+            pendingFocus = false
+            android.util.Log.i("FocusTrace", "PosterGrid.restoreFocus 放弃：用户已自行操作 target=$target")
+            return
+        }
+        val ready = isAttachedToWindow && (host.adapter?.itemCount ?: 0) > 0
+        if (!ready) {
+            if (attempt >= FOCUS_RESTORE_READY_ATTEMPTS) {
+                // 清掉令牌和欠账：否则之后每次 restoreFocus 都会被当成“还在恢复中”而直接返回。
+                focusRetryToken = null
+                pendingFocus = false
+                android.util.Log.w(
+                    "FocusTrace",
+                    "PosterGrid.restoreFocus 超时（未就绪） target=$target attempt=$attempt " +
+                        "attached=$isAttachedToWindow items=${host.adapter?.itemCount ?: 0}",
+                )
+                return
+            }
+            postDelayed({ if (focusRetryToken === token) focusWithRetry(target, attempt + 1) }, 60L)
+            return
+        }
+        pendingFocus = true
+        focusPosition(target)
+        postDelayed({ if (focusRetryToken === token) verifyRestoredFocus(target, round = 0) }, 700L)
+    }
+
+    private fun verifyRestoredFocus(target: Int, round: Int) {
+        if (userKeySinceRestore) {
+            pendingFocus = false
+            return
+        }
+        if (gridHasTileFocus()) {
+            pendingFocus = false
+            android.util.Log.i("FocusTrace", "PosterGrid.restoreFocus 完成 target=$target round=$round")
+            return
+        }
+        if (round >= FOCUS_RESTORE_VERIFY_ROUNDS) {
+            focusRetryToken = null
+            pendingFocus = false
+            android.util.Log.w("FocusTrace", "PosterGrid.restoreFocus 未生效 target=$target rounds=$round")
+            return
+        }
+        focusPosition(target)
+        val token = focusRetryToken
+        postDelayed({ if (focusRetryToken === token) verifyRestoredFocus(target, round + 1) }, 700L)
+    }
+
+    private fun gridHasTileFocus(): Boolean =
+        grid.focusedChild is PosterTileView
+
+    /** 页面根节点收到按键时调用，让未完成的恢复请求让路。 */
+    fun noteUserKey() {
+        userKeySinceRestore = true
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) noteUserKey()
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onDetachedFromWindow() {
         savePosition()
         grid.tag = null
         pendingFocus = false
+        focusRetryToken = null
         sharedFrameListener?.let { listener ->
             if (viewTreeObserver.isAlive) viewTreeObserver.removeOnGlobalFocusChangeListener(listener)
         }
@@ -347,6 +443,8 @@ class PosterGridView(
             val listener = ViewTreeObserver.OnGlobalFocusChangeListener { oldFocus, newFocus ->
                 val inside = newFocus is PosterTileView && newFocus.parent === grid
                 if (!inside && sharedFrameVisible) hideSharedFrame()
+                // 焦点真的落回网格，说明欠的恢复请求已经还清，之后刷新不再抢焦点。
+                if (inside) pendingFocus = false
                 // 同一网格内移动：只重绘新旧两张卡的外扩框，不整屏重绘。
                 val oldTile = oldFocus as? PosterTileView
                 val newTile = newFocus as? PosterTileView
@@ -725,6 +823,12 @@ internal fun focusTileAt(vg: VerticalGridView, target: Int, columns: Int) {
 }
 
 private const val FOCUS_TILE_MAX_FRAMES = 16
+
+/** 等页面/列表就绪：60ms × 33 ≈ 2 秒。 */
+private const val FOCUS_RESTORE_READY_ATTEMPTS = 33
+
+/** 就绪后校验 3 轮，每轮间隔 700ms；失败只记日志，不静默。 */
+private const val FOCUS_RESTORE_VERIFY_ROUNDS = 3
 
 /**
  * 上移一行。

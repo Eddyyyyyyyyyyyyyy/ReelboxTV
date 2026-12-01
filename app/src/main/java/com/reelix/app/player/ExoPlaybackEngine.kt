@@ -85,6 +85,7 @@ class ExoPlaybackEngine(private val context: Context, mode: DecoderMode) : Playb
                 listeners.toList().forEach { it.onSubtitlesChanged() }
             }
             override fun onVideoSizeChanged(videoSize: VideoSize) {
+                lastPlayerView?.let { applySurfaceScale(it, lastScaleMode) }
                 listeners.toList().forEach { it.onVideoSizeChanged() }
             }
             override fun onRenderedFirstFrame() {
@@ -159,20 +160,49 @@ class ExoPlaybackEngine(private val context: Context, mode: DecoderMode) : Playb
     override fun pause() { if (!released) exo.pause() }
     override fun seekTo(positionMs: Long) { if (!released) exo.seekTo(positionMs.coerceAtLeast(0)) }
     override fun setPlaybackSpeed(speed: Float) { if (!released) exo.setPlaybackSpeed(speed) }
+    private var lastPlayerView: PlayerView? = null
+    private var lastScaleMode: String = "FIT"
+
     override fun createView(context: Context): View = PlayerView(context).apply {
         useController = false
         player = exo
         keepScreenOn = true
         setBackgroundColor(android.graphics.Color.BLACK)
+        addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if ((right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)) {
+                applySurfaceScale(this, lastScaleMode)
+            }
+        }
+        lastPlayerView = this
     }
     override fun updateView(view: View, scale: String, controlsVisible: Boolean) {
-        (view as PlayerView).resizeMode = when (scale) {
+        val playerView = view as PlayerView
+        lastPlayerView = playerView
+        lastScaleMode = scale
+        playerView.resizeMode = when (scale) {
             "FILL" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
             "CROP" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-            "ORIGINAL" -> AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH
             else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
         }
-        view.subtitleView?.setBottomPaddingFraction(if (controlsVisible) 0.22f else 0.08f)
+        applySurfaceScale(playerView, scale)
+        playerView.subtitleView?.setBottomPaddingFraction(if (controlsVisible) 0.22f else 0.08f)
+    }
+
+    private fun applySurfaceScale(playerView: PlayerView, scale: String) {
+        val surface = playerView.videoSurfaceView ?: return
+        val factor = if (scale == "ORIGINAL") {
+            val res = videoResolution
+            if (res != null && playerView.width > 0 && playerView.height > 0) {
+                com.reelix.app.ui.screen.player.AspectHelper.exoOriginalRelativeScale(
+                    videoWidth = res.width,
+                    videoHeight = res.height,
+                    viewWidth = playerView.width,
+                    viewHeight = playerView.height,
+                )
+            } else 1f
+        } else 1f
+        if (surface.scaleX != factor) surface.scaleX = factor
+        if (surface.scaleY != factor) surface.scaleY = factor
     }
     override fun addListener(listener: PlaybackEngine.Listener) { listeners += listener }
     override fun removeListener(listener: PlaybackEngine.Listener) { listeners -= listener }
