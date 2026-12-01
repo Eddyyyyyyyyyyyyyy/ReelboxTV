@@ -23,8 +23,8 @@ android {
         applicationId = "com.reelix.app"
         minSdk = 21
         targetSdk = 34
-        versionCode = 96
-        versionName = "0.3.72"
+        versionCode = 97
+        versionName = "0.3.73"
         if (coexistTest) {
             applicationIdSuffix = ".test"
             versionNameSuffix = "-test"

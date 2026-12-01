@@ -93,6 +93,7 @@ import com.reelix.app.data.web.ServerOption
 import com.reelix.app.data.web.ServerSnapshot
 import com.reelix.app.data.web.ServerSubscription
 import com.reelix.app.data.web.SettingsWebServer
+import com.reelix.app.data.web.shouldRunSettingsWebServer
 import com.reelix.app.data.settings.SettingsRepository
 import com.reelix.app.data.settings.SavedSubscription
 import com.reelix.app.data.pan.PanAuthItem
@@ -501,11 +502,6 @@ private fun ReelboxRoot(
         "已保存"
     }
 
-    DisposableEffect(Unit) {
-        settingsWebServer.start()
-        settingsServerUrl = if (settingsWebServer.isRunning()) settingsWebServer.accessUrl() else null
-        onDispose { settingsWebServer.stop() }
-    }
     val nativeTheme = remember(settings.appearance.layoutTheme) { NativeThemeRegistry.create(settings.appearance.layoutTheme) }
     LaunchedEffect(settings.appearance) {
         val safe = TopDest.valueOf(settings.appearance.safePage(dest.name))
@@ -816,6 +812,47 @@ private fun ReelboxRoot(
     }
     val historyFlow by observedHistory.collectAsStateWithLifecycle(initialValue = null)
     val history = historyFlow ?: historySnapshot.orEmpty()
+
+    val currentLibraryEntriesForSetup = (libraryState as? LibraryRepository.LibraryState.Ready)?.entries.orEmpty()
+    val hasConfiguredSources = hasAnyMediaSourceConfigured(
+        tvboxConfigUrl = settings.tvboxConfigUrl,
+        alistEnabled = settings.alistEnabled,
+        alistUrl = settings.alistUrl,
+        webdavEnabled = settings.webdavEnabled,
+        webdavUrl = settings.webdavUrl,
+        embyEnabled = settings.embyEnabled,
+        embyUrl = settings.embyUrl,
+        onlineSiteCount = sourceManager.sites().size,
+        libraryItemCount = currentLibraryEntriesForSetup.size,
+    )
+    val isHomeSetupVisible = dest == TopDest.HOME &&
+        detailItem == null &&
+        playing == null &&
+        !showPanLogin &&
+        !showPanAuth &&
+        com.reelix.app.ui.screen.home.resolveHomeEmptyMode(
+            hasHistory = history.isNotEmpty(),
+            initialLoading = !firstHistoryReady,
+            deleteMode = false,
+            hasConfiguredSources = hasConfiguredSources,
+        ) == com.reelix.app.ui.screen.home.HomeEmptyMode.NEEDS_SETUP
+    val shouldRunWebServer = shouldRunSettingsWebServer(
+        showSettings = showSettings,
+        isHomeSetupVisible = isHomeSetupVisible,
+    )
+    DisposableEffect(shouldRunWebServer) {
+        if (shouldRunWebServer) {
+            settingsWebServer.start()
+            settingsServerUrl = if (settingsWebServer.isRunning()) settingsWebServer.accessUrl() else null
+        } else {
+            settingsWebServer.stop()
+            settingsServerUrl = null
+        }
+        onDispose {
+            settingsWebServer.stop()
+            settingsServerUrl = null
+        }
+    }
 
     // 冷启动的默认焦点：首次未配置任何片源且无历史时，直接聚焦首页扫码引导的「我已填写，刷新开始」；
     // 否则默认聚焦顶部导航栏「首页」。请求只发一次，避免之后从设置/详情返回时又被拉回。

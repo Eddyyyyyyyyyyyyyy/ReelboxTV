@@ -315,6 +315,7 @@ class LibraryView(
 
     /** BACK leaves delete mode before the page itself handles the key. */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) grid.noteUserKey()
         if (deleteMode && (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_ESCAPE)) {
             if (event.action == KeyEvent.ACTION_UP) {
                 deleteMode = false

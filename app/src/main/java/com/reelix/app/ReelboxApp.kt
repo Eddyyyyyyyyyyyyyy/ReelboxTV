@@ -1,6 +1,7 @@
 package com.reelix.app
 
 import android.app.Application
+import android.os.Build
 import android.util.Log
 import coil.ImageLoader
 import coil.ImageLoaderFactory
@@ -101,6 +102,14 @@ class ReelboxApp : Application(), ImageLoaderFactory {
                     cause = cause.cause
                     depth++
                 }
+                // 落盘保存最近几份完整堆栈，方便电视端在设置页「关于」直接排查
+                com.reelix.app.data.log.CrashLogStore.forContext(this).record(
+                    threadName = thread.name,
+                    throwable = throwable,
+                    versionName = BuildConfig.VERSION_NAME,
+                    versionCode = BuildConfig.VERSION_CODE,
+                    deviceInfo = "${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE} / SDK ${Build.VERSION.SDK_INT})",
+                )
             }
 
             previous?.uncaughtException(thread, throwable)

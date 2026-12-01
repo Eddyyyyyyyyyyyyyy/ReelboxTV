@@ -92,4 +92,59 @@ object AspectHelper {
             }
         }
     }
+
+    /**
+     * Exo PlayerView 在 RESIZE_MODE_FIT 下已经按视口等比缩放（fitScale）；
+     * 「原始」模式需要不放大、超屏等比缩小，因此相对 FIT 再乘 min(1f, 1f / fitScale)。
+     */
+    fun exoOriginalRelativeScale(
+        videoWidth: Int,
+        videoHeight: Int,
+        viewWidth: Int,
+        viewHeight: Int,
+    ): Float {
+        if (videoWidth <= 0 || videoHeight <= 0 || viewWidth <= 0 || viewHeight <= 0) return 1f
+        val fitScale = minOf(
+            viewWidth.toFloat() / videoWidth,
+            viewHeight.toFloat() / videoHeight,
+        )
+        if (fitScale <= 0f) return 1f
+        return minOf(1f, 1f / fitScale)
+    }
+
+    /**
+     * SystemMediaPlayerEngine 的 SurfaceView 铺满视口，通过 scaleX/scaleY 调整画面比例。
+     */
+    fun systemScaleFor(
+        mode: AspectMode,
+        videoWidth: Int,
+        videoHeight: Int,
+        viewWidth: Int,
+        viewHeight: Int,
+    ): Pair<Float, Float> {
+        if (videoWidth <= 0 || videoHeight <= 0 || viewWidth <= 0 || viewHeight <= 0) return 1f to 1f
+        val viewportRatio = viewWidth.toFloat() / viewHeight
+        val videoRatio = videoWidth.toFloat() / videoHeight
+        return when (mode) {
+            AspectMode.FILL -> 1f to 1f
+            AspectMode.CROP -> if (videoRatio > viewportRatio) {
+                (videoRatio / viewportRatio) to 1f
+            } else {
+                1f to (viewportRatio / videoRatio)
+            }
+            AspectMode.FIT -> if (videoRatio > viewportRatio) {
+                1f to (viewportRatio / videoRatio)
+            } else {
+                (videoRatio / viewportRatio) to 1f
+            }
+            AspectMode.ORIGINAL -> {
+                val fitScale = minOf(
+                    viewWidth.toFloat() / videoWidth,
+                    viewHeight.toFloat() / videoHeight,
+                )
+                val originalScale = minOf(1f, fitScale)
+                ((videoWidth * originalScale) / viewWidth) to ((videoHeight * originalScale) / viewHeight)
+            }
+        }
+    }
 }

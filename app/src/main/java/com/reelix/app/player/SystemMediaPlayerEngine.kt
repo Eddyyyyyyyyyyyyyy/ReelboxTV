@@ -231,25 +231,25 @@ internal class SystemMediaPlayerEngine(private val context: Context) : PlaybackE
         }
 
         fun applyScale() {
-            val w = width.toFloat()
-            val h = height.toFloat()
+            val w = width
+            val h = height
             val video = resolution ?: return
-            if (w <= 0f || h <= 0f) return
-            val viewportRatio = w / h
-            val videoRatio = video.width.toFloat() / video.height.coerceAtLeast(1)
-            when (scaleMode) {
-                "FILL" -> { scaleX = 1f; scaleY = 1f }
-                "CROP" -> if (videoRatio > viewportRatio) {
-                    scaleX = videoRatio / viewportRatio; scaleY = 1f
-                } else {
-                    scaleX = 1f; scaleY = viewportRatio / videoRatio
-                }
-                else -> if (videoRatio > viewportRatio) {
-                    scaleX = 1f; scaleY = viewportRatio / videoRatio
-                } else {
-                    scaleX = videoRatio / viewportRatio; scaleY = 1f
-                }
+            if (w <= 0 || h <= 0) return
+            val mode = when (scaleMode) {
+                "FILL" -> com.reelix.app.ui.screen.player.AspectMode.FILL
+                "CROP" -> com.reelix.app.ui.screen.player.AspectMode.CROP
+                "ORIGINAL" -> com.reelix.app.ui.screen.player.AspectMode.ORIGINAL
+                else -> com.reelix.app.ui.screen.player.AspectMode.FIT
             }
+            val (sx, sy) = com.reelix.app.ui.screen.player.AspectHelper.systemScaleFor(
+                mode = mode,
+                videoWidth = video.width,
+                videoHeight = video.height.coerceAtLeast(1),
+                viewWidth = w,
+                viewHeight = h,
+            )
+            scaleX = sx
+            scaleY = sy
         }
     }
 }

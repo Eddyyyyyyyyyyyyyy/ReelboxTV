@@ -74,6 +74,12 @@ class SearchResultView(
     private val tilePayload = LinkedHashMap<String, MediaItem>()
     private var lastSignature: String = ""
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // 用户自己开始操作后，网格的“恢复焦点”重试必须让路，不能把焦点抢回海报墙。
+        if (event.action == KeyEvent.ACTION_DOWN) grid.noteUserKey()
+        return super.dispatchKeyEvent(event)
+    }
+
     init {
         orientation = HORIZONTAL
         setBackgroundColor(ViewTheme.backdrop)

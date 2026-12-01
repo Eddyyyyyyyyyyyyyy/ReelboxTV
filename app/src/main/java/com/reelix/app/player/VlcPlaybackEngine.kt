@@ -91,9 +91,7 @@ class VlcPlaybackEngine(context: Context, private val mode: DecoderMode) : Playb
                 }
                 MediaPlayer.Event.Playing -> {
                     changeState(Player.STATE_READY)
-                    pendingPosition?.let { target ->
-                        if (vlc.isSeekable) { pendingPosition = null; vlc.setTime(target, false) }
-                    }
+                    applyPendingPositionIfReady()
                     vlc.setRate(speed)
                     if (initialAudioId == null && vlc.audioTrack >= 0) initialAudioId = vlc.audioTrack
                     pendingAudio?.let { preference ->
@@ -114,8 +112,8 @@ class VlcPlaybackEngine(context: Context, private val mode: DecoderMode) : Playb
                     it.onVideoSizeChanged()
                     it.onFirstFrameRendered()
                 }
-                MediaPlayer.Event.SeekableChanged -> {
-                    if (vlc.isSeekable) pendingPosition?.let { pendingPosition = null; vlc.setTime(it, false) }
+                MediaPlayer.Event.SeekableChanged, MediaPlayer.Event.LengthChanged -> {
+                    applyPendingPositionIfReady()
                 }
                 MediaPlayer.Event.Paused -> listeners.toList().forEach { it.onIsPlayingChanged(false) }
                 MediaPlayer.Event.EndReached -> {
@@ -143,6 +141,20 @@ class VlcPlaybackEngine(context: Context, private val mode: DecoderMode) : Playb
             }
         }
         android.util.Log.i("ReelixDecoder", "engine=VLC version=${LibVLC.version()} mode=$mode")
+    }
+
+    private fun applyPendingPositionIfReady() {
+        val target = resolveVlcPendingSeekTarget(
+            pendingMs = pendingPosition,
+            seekable = vlc.isSeekable,
+            durationMs = vlc.length,
+            currentMs = vlc.time.coerceAtLeast(0L),
+        ) ?: return
+        pendingPosition = null
+        if (shouldSeekToResumePosition(vlc.time.coerceAtLeast(0L), target)) {
+            // 使用 fast=true 落到最近关键帧，避免精确追帧期间声音先出好几秒而画面卡住。
+            vlc.setTime(target, true)
+        }
     }
 
     private fun changeState(next: Int) {
@@ -178,6 +190,10 @@ class VlcPlaybackEngine(context: Context, private val mode: DecoderMode) : Playb
         // No relay: TrafficStats measures the app process, so arbitrary headers are no longer worth a local proxy.
         val source = Media(lib, Uri.parse(playbackUrl)).apply {
             setHWDecoderEnabled(mode != DecoderMode.SOFTWARE, mode == DecoderMode.HARDWARE)
+            pendingPosition?.takeIf { it > 0L }?.let { startMs ->
+                // 让 libVLC 从起播阶段就按续播时间拉流；若封装不支持，再用 applyPendingPositionIfReady 兜底。
+                addOption(String.format(java.util.Locale.US, ":start-time=%.3f", startMs / 1000.0))
+            }
             playbackHeaders.forEach { (name, value) ->
                 when (name.lowercase()) {
                     "user-agent" -> addOption(":http-user-agent=$value")
@@ -206,7 +222,13 @@ class VlcPlaybackEngine(context: Context, private val mode: DecoderMode) : Playb
         } else {
             logicalEnd = false
             if (state == Player.STATE_ENDED) changeState(Player.STATE_READY)
-            if (vlc.isSeekable) vlc.setTime(target, false) else pendingPosition = target
+            if (vlc.isSeekable && duration > 0L) {
+                pendingPosition = null
+                // 快进/拖动优先快速定位到关键帧，避免精确 seek 追帧导致先出声音后出画面。
+                vlc.setTime(target, true)
+            } else {
+                pendingPosition = target
+            }
         }
     }
     override fun setPlaybackSpeed(speed: Float) { this.speed = speed; if (!released) vlc.setRate(speed) }
