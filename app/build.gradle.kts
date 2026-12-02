@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -11,6 +13,12 @@ plugins {
 val publicBuild = (findProperty("publicBuild") as String?)?.toBoolean() ?: true
 // 共存测试开关：用 -PcoexistTest=true 打出独立包名（.test）的应用，方便真机保留原配置的同时测首次引导。
 val coexistTest = (findProperty("coexistTest") as String?)?.toBoolean() ?: false
+val releaseKeystorePropsFile = rootProject.file("keystore.properties")
+val releaseKeystoreProps = Properties().apply {
+    if (releaseKeystorePropsFile.exists()) {
+        releaseKeystorePropsFile.inputStream().use(::load)
+    }
+}
 
 android {
     namespace = "com.reelix.app"
@@ -23,8 +31,8 @@ android {
         applicationId = "com.reelix.app"
         minSdk = 21
         targetSdk = 34
-        versionCode = 97
-        versionName = "0.3.73"
+        versionCode = 98
+        versionName = "0.3.74"
         if (coexistTest) {
             applicationIdSuffix = ".test"
             versionNameSuffix = "-test"
@@ -67,15 +75,26 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // ★ 用 debug keystore 签 release（2026-11-06）。
-            //
-            // 目的只有一个：能覆盖安装到已装 debug 包的电视上，从而做
-            // "debug vs release" 的冷启动对比。否则 release 是未签名包，adb
-            // 直接拒装。
-            //
-            // 这不是发布签名，别拿它上架；真要发版再换成正式 keystore。
-            // 签名相同 = 数据保留，不会清掉播放历史。
-            signingConfig = signingConfigs.getByName("debug")
+            // 公开版使用正式 release keystore 签名；本地自测版与 debug 保持同签名，方便覆盖安装保留数据。
+            signingConfig = if (publicBuild && releaseKeystorePropsFile.exists()) {
+                signingConfigs.create("release") {
+                    storeFile = rootProject.file(releaseKeystoreProps.getProperty("storeFile"))
+                    storePassword = releaseKeystoreProps.getProperty("storePassword")
+                    keyAlias = releaseKeystoreProps.getProperty("keyAlias")
+                    keyPassword = releaseKeystoreProps.getProperty("keyPassword")
+                }
+            } else {
+                signingConfigs.getByName("debug")
+            }
+        }
+    }
+
+    gradle.taskGraph.whenReady {
+        val buildingPublicRelease = publicBuild && allTasks.any {
+            it.project == project && (it.name == "assembleRelease" || it.name == "packageRelease")
+        }
+        if (buildingPublicRelease && !releaseKeystorePropsFile.exists()) {
+            throw GradleException("Public release build requires keystore.properties in project root.")
         }
     }
 

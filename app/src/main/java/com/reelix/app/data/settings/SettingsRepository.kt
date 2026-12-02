@@ -75,6 +75,8 @@ class SettingsRepository(context: Context) {
         val defaultDecoder: String = "AUTO",
         /** Player control panel size: COMPACT / STANDARD / LARGE. */
         val playerPanelSize: String = "STANDARD",
+        /** 字幕字号（16..52，默认 28）。 */
+        val subtitleSize: Int = com.reelix.app.ui.screen.player.SUBTITLE_SIZE_DEFAULT,
 
         // ---- TMDB 横版剧照刮削 ----
         //
@@ -158,6 +160,9 @@ class SettingsRepository(context: Context) {
         controlsHideSeconds = prefs.getInt(KEY_HIDE_SECONDS, 3),
         defaultDecoder = prefs.getString("default_decoder", "AUTO") ?: "AUTO",
         playerPanelSize = prefs.getString("player_panel_size", "STANDARD") ?: "STANDARD",
+        subtitleSize = com.reelix.app.ui.screen.player.clampSubtitleSize(
+            prefs.getInt("subtitle_size", com.reelix.app.ui.screen.player.SUBTITLE_SIZE_DEFAULT),
+        ),
         tmdbApiKey = storedTmdbKey,
         tmdbLanguage = prefs.getString(KEY_TMDB_LANGUAGE, "zh-CN") ?: "zh-CN",
         // 老用户升级：以前没有"已验证"概念，已开启且填了 Key 的视为已验证，
@@ -202,6 +207,7 @@ class SettingsRepository(context: Context) {
             .putInt(KEY_HIDE_SECONDS, next.controlsHideSeconds)
             .putString("default_decoder", next.defaultDecoder)
             .putString("player_panel_size", next.playerPanelSize)
+            .putInt("subtitle_size", com.reelix.app.ui.screen.player.clampSubtitleSize(next.subtitleSize))
             .putString(KEY_TMDB_API_KEY, next.tmdbApiKey)
             .putString(KEY_TMDB_LANGUAGE, next.tmdbLanguage)
             .putBoolean(KEY_TMDB_ENABLED, next.tmdbEnabled)
@@ -231,6 +237,7 @@ class SettingsRepository(context: Context) {
                 controlsHideSeconds = 3,
                 defaultDecoder = "AUTO",
                 playerPanelSize = "STANDARD",
+                subtitleSize = com.reelix.app.ui.screen.player.SUBTITLE_SIZE_DEFAULT,
                 autoScan = true,
             )
         }

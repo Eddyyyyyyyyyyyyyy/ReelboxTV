@@ -105,6 +105,8 @@ fun PlayerScreen(
     controlsHideSeconds: Int = 3,
     /** COMPACT / STANDARD / LARGE */
     panelSize: PlayerPanelSize = PlayerPanelSize.STANDARD,
+    initialSubtitleSize: Int = SUBTITLE_SIZE_DEFAULT,
+    onSubtitleSizeChange: (Int) -> Unit = {},
     /**
      * 解析播放直链的回调。
      *
@@ -181,14 +183,33 @@ fun PlayerScreen(
 
     // 续播目标：首次准备完成后 seek 到这里
     var pendingSeekMs by remember { mutableStateOf<Long?>(null) }
+    // 方向键快进/快退防抖目标：连按只累加目标位置，停手 280ms 后统一下发给播放器
+    var pendingSeekTargetMs by remember { mutableStateOf<Long?>(null) }
     // 已读过的续播点（避免重复读取）
     var resumeLoaded by remember { mutableStateOf(false) }
 
     // ---- 画面比例 / 解码模式 ----
-    var aspectMode by remember { mutableStateOf(AspectMode.FIT) }
+    val initialWorkPrefs = remember(detail.item.id) { PlaybackMemoryStore.loadWork(context, detail.item.id) }
+    val initialDrmActive = !episode?.drmScheme.isNullOrBlank()
+    val effectiveInitialEngine = if (initialDrmActive) initialEngine else (initialWorkPrefs.manualEngine ?: initialEngine)
+    var aspectMode by remember { mutableStateOf(initialWorkPrefs.aspectMode ?: AspectMode.FIT) }
     var decoderMode by remember { mutableStateOf(defaultDecoder) }
-    var engineKind by remember { mutableStateOf(initialEngine) }
-    var preferredEngineKind by remember { mutableStateOf(initialEngine) }
+    var engineKind by remember { mutableStateOf(effectiveInitialEngine) }
+    var preferredEngineKind by remember { mutableStateOf(effectiveInitialEngine) }
+    // 用户在菜单里主动选定内核后锁定本集，避免看门狗或自动兜底又切回别的播放器
+    var manualEngineLocked by remember {
+        mutableStateOf(!initialDrmActive && initialWorkPrefs.manualEngine != null)
+    }
+    var savedAudioAuto by remember(detail.item.id) { mutableStateOf(initialWorkPrefs.audioAuto) }
+    var savedAudioPref by remember(detail.item.id) { mutableStateOf(initialWorkPrefs.audioPref) }
+    var savedSubtitlePref by remember(detail.item.id) { mutableStateOf(initialWorkPrefs.subtitlePref) }
+    var subtitleSize by remember { mutableIntStateOf(clampSubtitleSize(initialSubtitleSize)) }
+    var appliedVlcSubtitleSize by remember { mutableIntStateOf(clampSubtitleSize(initialSubtitleSize)) }
+    var subtitleDelayMs by remember(routeIndex, episode?.playId) {
+        mutableLongStateOf(
+            episode?.let { PlaybackMemoryStore.loadSubtitleDelay(context, detail.item.id, it) } ?: 0L,
+        )
+    }
     var engineResume by remember { mutableStateOf<PlaybackResume?>(null) }
     val fallbackTracker = remember { mutableStateOf(PlaybackFallbackTracker()) }
     // 顺序由详情页统一设置；播放器只读取，不再提供独立的正序/倒序按钮。
@@ -199,11 +220,11 @@ fun PlayerScreen(
     // 正在编辑片头还是片尾；null = 非编辑态
     var skipEditing by remember { mutableStateOf<SkipField?>(null) }
 
-    val player: PlaybackEngine = remember(decoderMode, engineKind) {
+    val player: PlaybackEngine = remember(decoderMode, engineKind, appliedVlcSubtitleSize) {
         try {
             when (engineKind) {
                 EngineKind.EXO -> ExoPlaybackEngine(context, decoderMode)
-                EngineKind.VLC -> VlcPlaybackEngine(context, decoderMode)
+                EngineKind.VLC -> VlcPlaybackEngine(context, decoderMode, appliedVlcSubtitleSize)
                 EngineKind.SYSTEM -> SystemMediaPlayerEngine(context)
             }
         } catch (failure: LinkageError) {
@@ -221,6 +242,7 @@ fun PlayerScreen(
      * 显式错误回调和下面的看门狗共用这一段，避免两处逻辑各写一套。
      */
     fun failoverToNextEngine(cause: Throwable?): Boolean {
+        if (manualEngineLocked) return false
         val tracker = fallbackTracker.value
         val next = tracker.requestKey
             ?.let { nextFallbackEngine(player.kind, tracker.attempted + player.kind) }
@@ -243,8 +265,7 @@ fun PlayerScreen(
                 android.widget.Toast.LENGTH_LONG,
             ).show()
         }
-        // 自动兜底也算一次内核变更，偏好跟着走，菜单才不会一直停在旧内核上。
-        preferredEngineKind = next
+        // 自动兜底只切当前集的运行内核，不覆盖 preferredEngineKind，切集时仍可试回原偏好内核。
         engineKind = next
         return true
     }
@@ -257,10 +278,38 @@ fun PlayerScreen(
     var videoResolution by remember(player) { mutableStateOf(player.videoResolution) }
 
     // 播放倍速（爆米花控制条上的"倍速"按钮；我们做 4 档循环）
-    var speed by remember { mutableStateOf(1f) }
+    var speed by remember { mutableStateOf(initialWorkPrefs.speed ?: 1f) }
+    var appliedAudioForEpisode by remember(player, routeIndex, episode?.playId) { mutableStateOf(false) }
+    var appliedSubtitleForEpisode by remember(player, routeIndex, episode?.playId) { mutableStateOf(false) }
+    LaunchedEffect(player, routeIndex, episode?.playId, audioTracks) {
+        if (appliedAudioForEpisode || audioTracks.isEmpty()) return@LaunchedEffect
+        when {
+            savedAudioAuto == true -> player.selectAudio(null)
+            savedAudioPref != null -> matchAudioPreference(audioTracks, savedAudioPref)?.let(player::selectAudio)
+        }
+        appliedAudioForEpisode = true
+    }
+    LaunchedEffect(player, routeIndex, episode?.playId, subtitleTracks) {
+        if (appliedSubtitleForEpisode || subtitleTracks.size <= 1) return@LaunchedEffect
+        matchSubtitlePreference(subtitleTracks, savedSubtitlePref)?.let(player::selectSubtitle)
+        appliedSubtitleForEpisode = true
+    }
     LaunchedEffect(player, speed) {
         runCatching { player.setPlaybackSpeed(speed) }
         android.util.Log.i("ReelixPlayer", "倍速 -> ${speed}x")
+    }
+    LaunchedEffect(player, subtitleSize) {
+        runCatching { player.setSubtitleSize(subtitleSize) }
+    }
+    LaunchedEffect(player, subtitleDelayMs) {
+        runCatching { player.setSubtitleDelayMs(subtitleDelayMs) }
+    }
+    LaunchedEffect(engineKind, subtitleSize) {
+        if (engineKind != EngineKind.VLC || appliedVlcSubtitleSize == subtitleSize) return@LaunchedEffect
+        // VLC 只能通过 --sub-text-scale 初始化改字号；连续按加减时防抖 600ms 后带进度重连生效。
+        kotlinx.coroutines.delay(600L)
+        engineResume = mergePendingResume(engineResume, runCatching { player.snapshot() }.getOrNull(), pendingSeekMs)
+        appliedVlcSubtitleSize = subtitleSize
     }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
@@ -511,6 +560,7 @@ fun PlayerScreen(
             return@LaunchedEffect
         }
         awaitingFirstFrame = false
+        pendingSeekTargetMs = null
         // 新选择必须从干净的错误状态开始，否则换线路仍会显示上一条的失败。
         error = null
 
@@ -586,25 +636,42 @@ fun PlayerScreen(
         android.util.Log.i("ReelixPlayback", "episode=${ep.index} route=$routeIndex engine=$engineKind decoder=$decoderMode restored=${restore?.positionMs ?: 0}")
         controlsVisible = true
 
-        // ---- 引擎看门狗 ----
-        //
-        // 有的内核失败时只打一行内部日志（例如 LibVLC 的 "Failed to create demuxer"），
-        // 既不回调 onPlayerError 也不改状态，界面就一直黑屏、没有任何提示。
-        // 这里兜住"prepare 之后迟迟进不了 READY"的情况：按失败处理，继续换内核；
-        // 三条都试完才把结论告诉用户。
-        kotlinx.coroutines.delay(ENGINE_STALL_TIMEOUT_MS)
-        // LibVLC 遇到解不开的流时会先报 READY、再打一行 "Failed to create demuxer"，
-        // 状态看着正常但进度永远是 0，所以"是否就绪"之外还要看有没有真实进度。
-        val stalled = player.playbackState != Player.STATE_READY || player.currentPosition <= 0L
-        if (stalled) {
-            android.util.Log.w(
-                TAG,
-                "引擎看门狗: $engineKind 超过 ${ENGINE_STALL_TIMEOUT_MS / 1000}s 没有进度 " +
-                    "(state=${player.playbackState} pos=${player.currentPosition})",
+        // ---- 引擎看门狗（分段观察，有下载/缓冲进展时续期，避免刚打开就被误切）----
+        var prevBufferedMs = player.bufferedPosition.coerceAtLeast(0L)
+        var elapsedMs = WATCHDOG_INITIAL_GRACE_MS
+        kotlinx.coroutines.delay(WATCHDOG_INITIAL_GRACE_MS)
+        while (true) {
+            val curBufferedMs = player.bufferedPosition.coerceAtLeast(0L)
+            val verdict = evaluateEngineWatchdog(
+                manualLocked = manualEngineLocked,
+                firstFrameRendered = !awaitingFirstFrame,
+                playbackState = player.playbackState,
+                currentPositionMs = player.currentPosition.coerceAtLeast(0L),
+                bufferedPositionMs = curBufferedMs,
+                previousBufferedPositionMs = prevBufferedMs,
+                durationMs = player.duration.coerceAtLeast(0L),
+                networkBps = networkStatus.bytesPerSecond,
+                elapsedMs = elapsedMs,
             )
-            if (!failoverToNextEngine(null)) {
-                error = context.getString(R.string.player_engines_exhausted)
-                controlsVisible = true
+            when (verdict) {
+                WatchdogVerdict.PASS -> break
+                WatchdogVerdict.EXTEND -> {
+                    prevBufferedMs = curBufferedMs
+                    kotlinx.coroutines.delay(WATCHDOG_STEP_MS)
+                    elapsedMs += WATCHDOG_STEP_MS
+                }
+                WatchdogVerdict.FAILOVER -> {
+                    android.util.Log.w(
+                        TAG,
+                        "引擎看门狗: $engineKind 在 ${elapsedMs / 1000}s 后无有效进展 " +
+                            "(state=${player.playbackState} pos=${player.currentPosition})",
+                    )
+                    if (!failoverToNextEngine(null)) {
+                        error = context.getString(R.string.player_engines_exhausted)
+                        controlsVisible = true
+                    }
+                    break
+                }
             }
         }
     }
@@ -638,6 +705,14 @@ fun PlayerScreen(
         }
     }
 
+    // ---- ③-a 方向键快进/快退防抖 ----
+    LaunchedEffect(player, pendingSeekTargetMs) {
+        val target = pendingSeekTargetMs ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(280L)
+        player.seekTo(target)
+        pendingSeekTargetMs = null
+    }
+
     // ---- ③-b 缓冲超时提示 ----
     //
     // 有些源给的地址既不报错也出不来画面，ExoPlayer 会一直停在 BUFFERING，
@@ -645,9 +720,9 @@ fun PlayerScreen(
     // 超过 20 秒仍是 BUFFERING，就明确告诉他。
     LaunchedEffect(bufferingSince, error) {
         if (bufferingSince == 0L || error != null) return@LaunchedEffect
-        kotlinx.coroutines.delay(20_000)
+        kotlinx.coroutines.delay(30_000)
         if (bufferingSince != 0L && error == null && player.duration <= 0) {
-            error = "加载超时（20 秒没有画面）\n" +
+            error = "加载超时（30 秒没有画面）\n" +
                 "常见原因：这条线路需要登录网盘、链接已失效，或者源站很慢。\n" +
                 "建议换一条线路，或在「设置 → 网盘授权」里登录对应网盘。"
             android.util.Log.w(TAG, "缓冲超时: bufferingSince=$bufferingSince")
@@ -731,13 +806,19 @@ fun PlayerScreen(
                 }
                 if (verdict.seekDirection != 0) {
                     val held = event.nativeKeyEvent.eventTime - event.nativeKeyEvent.downTime
-                    val target = KeyRouting.seekBar(true, verdict.seekDirection < 0, verdict.seekDirection > 0,
-                        player.currentPosition, durationMs, KeyRouting.seekStepFor(held))
+                    val stepMs = KeyRouting.seekStepFor(held)
+                    val target = accumulateSeekTarget(
+                        pendingTargetMs = pendingSeekTargetMs,
+                        currentPositionMs = player.currentPosition,
+                        durationMs = durationMs,
+                        direction = verdict.seekDirection,
+                        stepMs = stepMs,
+                    )
                     if (target != null) {
-                        player.seekTo(target)
+                        pendingSeekTargetMs = target
                         seekFeedback = context.getString(if (verdict.seekDirection < 0)
                             R.string.player_seek_backward_hint else R.string.player_seek_forward_hint,
-                            KeyRouting.seekStepFor(held) / 1000)
+                            stepMs / 1000)
                     }
                 }
                 if (verdict.togglePlay) {
@@ -765,6 +846,8 @@ fun PlayerScreen(
         }
         val selectEpisodeAction: (Episode) -> Unit = { ep ->
             fallbackTracker.value = PlaybackFallbackTracker()
+            manualEngineLocked = false
+            engineKind = preferredEngineKind
             episode = ep
             episodesVisible = false
             playerMenuOpen = false
@@ -778,6 +861,8 @@ fun PlayerScreen(
                 when (match) {
                     is RouteEpisodeMatch.Unique -> {
                         fallbackTracker.value = PlaybackFallbackTracker()
+                        manualEngineLocked = false
+                        engineKind = preferredEngineKind
                         routeIndex = idx
                         episode = match.episode
                     }
@@ -810,7 +895,7 @@ fun PlayerScreen(
         val routeLabel = stringResource(R.string.player_switch_route)
         // Position/buffer ticks must not rebuild hundreds of option models.
         val playerMenuItems = remember(detail, routeIndex, episode?.playId, speed, aspectMode, decoderMode, skipInfo,
-            episodesReversed, audioTracks, audioAutomatic, subtitleTracks, player, engineKind) {
+            episodesReversed, audioTracks, audioAutomatic, subtitleTracks, subtitleSize, subtitleDelayMs, player, engineKind) {
             val routeOptionKeys = playerRouteOptionKeys(detail.routes)
             buildList {
                 val canonical = detail.routes.getOrNull(routeIndex)?.episodes.orEmpty()
@@ -854,7 +939,10 @@ fun PlayerScreen(
                             PlayerMenuOption(
                                 label = if (v == 1f) "1.0" else "${v}x",
                                 selected = speed == v,
-                                onClick = { speed = v },
+                                onClick = {
+                                    speed = v
+                                    PlaybackMemoryStore.updateWork(context, detail.item.id) { it.copy(speed = v) }
+                                },
                                 key = "speed:$v",
                             )
                         },
@@ -868,7 +956,10 @@ fun PlayerScreen(
                             PlayerMenuOption(
                                 label = m.label,
                                 selected = aspectMode == m,
-                                onClick = { aspectMode = m },
+                                onClick = {
+                                    aspectMode = m
+                                    PlaybackMemoryStore.updateWork(context, detail.item.id) { it.copy(aspectMode = m) }
+                                },
                                 key = "aspect:$m",
                             )
                         },
@@ -906,7 +997,15 @@ fun PlayerScreen(
                             if (description.isBlank()) "" else " · $description",
                         selected = track.selected,
                         key = track.key,
-                        onClick = { player.selectAudio(track.key) },
+                        onClick = {
+                            savedAudioAuto = false
+                            val pref = AudioPreference(track.key, track.label, track.language, track.channels)
+                            savedAudioPref = pref
+                            PlaybackMemoryStore.updateWork(context, detail.item.id) {
+                                it.copy(audioAuto = false, audioPref = pref)
+                            }
+                            player.selectAudio(track.key)
+                        },
                     )
                 }
                 if (audioOptions.isNotEmpty()) add(PlayerMenuItem(
@@ -915,7 +1014,14 @@ fun PlayerScreen(
                         label = context.getString(R.string.player_audio_auto),
                         selected = audioAutomatic,
                         key = "audio:auto",
-                        onClick = { player.selectAudio(null) },
+                        onClick = {
+                            savedAudioAuto = true
+                            savedAudioPref = null
+                            PlaybackMemoryStore.updateWork(context, detail.item.id) {
+                                it.copy(audioAuto = true, audioPref = null)
+                            }
+                            player.selectAudio(null)
+                        },
                     )) + audioOptions,
                 ))
                 if (subtitleTracks.size > 1) {
@@ -930,9 +1036,94 @@ fun PlayerScreen(
                                     },
                                     selected = track.selected,
                                     key = track.key,
-                                    onClick = { player.selectSubtitle(track.key) },
+                                    onClick = {
+                                        val pref = if (isSubtitleDisabledKey(track.key)) {
+                                            SubtitlePreference(disabled = true)
+                                        } else {
+                                            val realIndex = subtitleTracks.filter { !isSubtitleDisabledKey(it.key) }
+                                                .indexOfFirst { it.key == track.key }
+                                            SubtitlePreference(disabled = false, label = track.label, trackIndex = realIndex)
+                                        }
+                                        savedSubtitlePref = pref
+                                        PlaybackMemoryStore.updateWork(context, detail.item.id) {
+                                            it.copy(subtitlePref = pref)
+                                        }
+                                        player.selectSubtitle(track.key)
+                                    },
                                 )
                             },
+                        ),
+                    )
+                    add(
+                        PlayerMenuItem(
+                            key = "subtitle_adjust",
+                            label = context.getString(R.string.player_subtitle_adjust),
+                            options = listOf(
+                                PlayerMenuOption(
+                                    label = context.getString(R.string.player_subtitle_size_minus),
+                                    selected = false,
+                                    key = "sub-size-minus",
+                                    onClick = {
+                                        val next = stepSubtitleSize(subtitleSize, -1)
+                                        if (next != subtitleSize) {
+                                            subtitleSize = next
+                                            onSubtitleSizeChange(next)
+                                        }
+                                    },
+                                ),
+                                PlayerMenuOption(
+                                    label = subtitleSize.toString(),
+                                    selected = subtitleSize != SUBTITLE_SIZE_DEFAULT,
+                                    key = "sub-size-reset",
+                                    onClick = {
+                                        if (subtitleSize != SUBTITLE_SIZE_DEFAULT) {
+                                            subtitleSize = SUBTITLE_SIZE_DEFAULT
+                                            onSubtitleSizeChange(SUBTITLE_SIZE_DEFAULT)
+                                        }
+                                    },
+                                ),
+                                PlayerMenuOption(
+                                    label = context.getString(R.string.player_subtitle_size_plus),
+                                    selected = false,
+                                    key = "sub-size-plus",
+                                    onClick = {
+                                        val next = stepSubtitleSize(subtitleSize, +1)
+                                        if (next != subtitleSize) {
+                                            subtitleSize = next
+                                            onSubtitleSizeChange(next)
+                                        }
+                                    },
+                                ),
+                                PlayerMenuOption(
+                                    label = "-0.5s",
+                                    selected = false,
+                                    key = "sub-delay-minus",
+                                    onClick = {
+                                        val next = stepSubtitleDelayMs(subtitleDelayMs, -1)
+                                        subtitleDelayMs = next
+                                        episode?.let { PlaybackMemoryStore.saveSubtitleDelay(context, detail.item.id, it, next) }
+                                    },
+                                ),
+                                PlayerMenuOption(
+                                    label = formatSubtitleDelaySeconds(subtitleDelayMs),
+                                    selected = subtitleDelayMs != 0L,
+                                    key = "sub-delay-reset",
+                                    onClick = {
+                                        subtitleDelayMs = 0L
+                                        episode?.let { PlaybackMemoryStore.saveSubtitleDelay(context, detail.item.id, it, 0L) }
+                                    },
+                                ),
+                                PlayerMenuOption(
+                                    label = "+0.5s",
+                                    selected = false,
+                                    key = "sub-delay-plus",
+                                    onClick = {
+                                        val next = stepSubtitleDelayMs(subtitleDelayMs, +1)
+                                        subtitleDelayMs = next
+                                        episode?.let { PlaybackMemoryStore.saveSubtitleDelay(context, detail.item.id, it, next) }
+                                    },
+                                ),
+                            ),
                         ),
                     )
                 }
@@ -955,6 +1146,11 @@ fun PlayerScreen(
                                     // 即使点的就是当前内核，也要把偏好记下来，
                                     // 否则自动兜底后用户无法用菜单纠正选中态。
                                     preferredEngineKind = kind
+                                    manualEngineLocked = true
+                                    PlaybackMemoryStore.updateWork(context, detail.item.id) {
+                                        it.copy(manualEngine = kind)
+                                    }
+                                    error = null
                                     if (engineKind != kind) {
                                         engineResume = mergePendingResume(engineResume, player.snapshot(), pendingSeekMs)
                                         fallbackTracker.value = PlaybackFallbackTracker()
@@ -971,6 +1167,11 @@ fun PlayerScreen(
                             key = "engine:SYSTEM",
                             onClick = {
                                 preferredEngineKind = EngineKind.SYSTEM
+                                manualEngineLocked = true
+                                PlaybackMemoryStore.updateWork(context, detail.item.id) {
+                                    it.copy(manualEngine = EngineKind.SYSTEM)
+                                }
+                                error = null
                                 if (engineKind != EngineKind.SYSTEM) {
                                     engineResume = mergePendingResume(engineResume, player.snapshot(), pendingSeekMs)
                                     fallbackTracker.value = PlaybackFallbackTracker()
@@ -1046,7 +1247,7 @@ fun PlayerScreen(
             currentRouteIndex = routeIndex,
             currentEpisode = episode,
             isPlaying = isPlaying,
-            positionMs = positionMs,
+            positionMs = pendingSeekTargetMs ?: positionMs,
             durationMs = durationMs,
             bufferedMs = bufferedMs,
             visible = controlsVisible,
@@ -1159,12 +1360,6 @@ fun PlayerScreen(
 }
 
 private const val TAG = "ReelixPlayer"
-
-/**
- * prepare 之后多久还没进入播放状态就判定这个内核失败。
- * 本地 4K 片源实测 2 秒左右就绪，15 秒足够容下慢速源，又不至于让用户对着黑屏干等。
- */
-private const val ENGINE_STALL_TIMEOUT_MS = 15_000L
 
 /** 内核名称：菜单与"已自动切换"提示共用，避免两处文案不一致。 */
 private fun engineDisplayName(context: android.content.Context, kind: EngineKind): String =

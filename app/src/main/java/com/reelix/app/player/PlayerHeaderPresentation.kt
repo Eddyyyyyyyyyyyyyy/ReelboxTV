@@ -5,6 +5,7 @@ import com.reelix.app.data.model.MediaItem
 import com.reelix.app.data.model.MediaKind
 import com.reelix.app.ui.component.episodeCardPresentation
 import com.reelix.app.ui.component.episodeResourceName
+import com.reelix.app.ui.component.formatMediaSize
 import java.util.Locale
 
 data class PlayerHeaderPresentation(
@@ -21,6 +22,32 @@ data class PlayerHeaderPresentation(
  */
 fun PlayerHeaderPresentation.secondaryLine(numberLabel: String?): String? =
     fileName ?: episodeLabel ?: numberLabel
+
+/** 与详情页选集卡下方共用的资源摘要：完整文件名/选集名 +（有字节数时）大小。 */
+fun episodeResourceSummary(episode: Episode): String {
+    val mediaName = episodeResourceName(episode)
+    val size = episode.sizeBytes?.takeIf { it > 0 }?.let(::formatMediaSize)?.takeIf { it.isNotBlank() }
+    return listOfNotNull(mediaName.takeIf { it.isNotBlank() }, size).joinToString(" · ")
+}
+
+/**
+ * 播放器左上角第二行文本内容：
+ * - 片库源：与详情页选集卡下方完全一致（文件名 · 大小）；
+ * - 在线源：显示完整文件名或短集名。
+ */
+fun playerResourceBody(
+    item: MediaItem,
+    episode: Episode?,
+    header: PlayerHeaderPresentation,
+    numberLabel: String?,
+): String? {
+    if (episode == null) return null
+    return if (item.fromLibrary) {
+        episodeResourceSummary(episode).takeIf { it.isNotBlank() }
+    } else {
+        header.secondaryLine(numberLabel)?.takeIf { it.isNotBlank() }
+    }
+}
 
 /**
  * 选集面板里每一项的完整标签；按钮本身仍用 shortLabel 显示 1/2/3。
@@ -70,14 +97,14 @@ fun playerHeaderPresentation(
 
 /**
  * 播放器对外只展示源的完整文件名，短名仅留给详情页卡片内部。
- * 电影文件名与片名完全相同时不重复显示，沿用旧的去重行为。
+ * 即使电影文件名去掉扩展名后与片名相同，也保留带后缀的文件名以便辨识格式；仅过滤“正片/播放”等无意义标签。
  */
 private fun headerFileName(item: MediaItem, episode: Episode?): String? {
     val raw = episode?.let(::fullSourceFileName) ?: return null
     if (item.kind != MediaKind.MOVIE) return raw
     val stem = raw.replace(mediaExtension, "")
     val normalized = normalizedHeaderName(stem)
-    return raw.takeIf { normalized != normalizedHeaderName(item.title) && normalized !in genericMovieLabels }
+    return raw.takeIf { normalized !in genericMovieLabels }
 }
 
 /**

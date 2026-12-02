@@ -1,6 +1,7 @@
 package com.reelix.app.player
 
 import android.content.Context
+import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -17,7 +18,9 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -71,15 +74,22 @@ object PlayerFactory {
      * 构建一个配置好的 ExoPlayer。
      * 调用方负责 release。
      */
-    fun create(context: Context, decoderMode: DecoderMode = DecoderMode.AUTO): ExoPlayer {
+    fun create(
+        context: Context,
+        decoderMode: DecoderMode = DecoderMode.AUTO,
+        subtitleDelayUsProvider: () -> Long = { 0L },
+    ): ExoPlayer {
+        // ★ 不要把 prioritizeTimeOverSizeThresholds 设为 true 或把 maxBufferMs 设到 120s ——
+        //   高码率 4K 暂停时会忽略字节上限狂攒帧，吃满 512MB Java 堆引发 OutOfMemoryError 闪退。
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 60_000,
-                /* maxBufferMs = */ 120_000,
+                /* minBufferMs = */ 25_000,
+                /* maxBufferMs = */ 50_000,
                 /* bufferForPlaybackMs = */ 2_500,
                 /* bufferForPlaybackAfterRebufferMs = */ 5_000
             )
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setTargetBufferBytes(192 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
         val selector = MediaCodecSelector { mime, secure, tunneling ->
@@ -88,7 +98,21 @@ object PlayerFactory {
             if (!mime.startsWith("video/")) available
             else available.filter { decoderMode.accepts(it.hardwareAccelerated, it.softwareOnly) }
         }
-        val renderers = DefaultRenderersFactory(context)
+        val renderers = object : DefaultRenderersFactory(context) {
+            override fun buildTextRenderers(
+                context: Context,
+                output: TextOutput,
+                outputLooper: Looper,
+                extensionRendererMode: Int,
+                out: ArrayList<Renderer>,
+            ) {
+                val baseOut = ArrayList<Renderer>()
+                super.buildTextRenderers(context, output, outputLooper, extensionRendererMode, baseOut)
+                baseOut.forEach { renderer ->
+                    out.add(OffsetTextRenderer(renderer, subtitleDelayUsProvider))
+                }
+            }
+        }
             .setMediaCodecSelector(selector)
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
@@ -219,5 +243,16 @@ object PlayerFactory {
             cache?.release()
             cache = null
         }
+    }
+}
+
+@UnstableApi
+private class OffsetTextRenderer(
+    private val delegate: Renderer,
+    private val offsetUsProvider: () -> Long,
+) : Renderer by delegate {
+    override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
+        val adjusted = (positionUs - offsetUsProvider()).coerceAtLeast(0L)
+        delegate.render(adjusted, elapsedRealtimeUs)
     }
 }

@@ -14,8 +14,21 @@ import org.videolan.libvlc.interfaces.IMedia
 import org.videolan.libvlc.util.VLCVideoLayout
 
 @UnstableApi
-class VlcPlaybackEngine(context: Context, private val mode: DecoderMode) : PlaybackEngine {
-    private val lib = LibVLC(context.applicationContext, arrayListOf("--no-video-title-show", "--network-caching=2500"))
+class VlcPlaybackEngine(
+    context: Context,
+    private val mode: DecoderMode,
+    subtitleSize: Int = com.reelix.app.ui.screen.player.SUBTITLE_SIZE_DEFAULT,
+) : PlaybackEngine {
+    private val lib = LibVLC(
+        context.applicationContext,
+        arrayListOf(
+            "--no-video-title-show",
+            "--network-caching=1500",
+            "--drop-late-frames",
+            "--skip-frames",
+            "--sub-text-scale=${com.reelix.app.ui.screen.player.vlcSubtitleTextScalePercent(subtitleSize)}",
+        ),
+    )
     private val vlc = MediaPlayer(lib)
     private val listeners = linkedSetOf<PlaybackEngine.Listener>()
     private var released = false
@@ -152,8 +165,8 @@ class VlcPlaybackEngine(context: Context, private val mode: DecoderMode) : Playb
         ) ?: return
         pendingPosition = null
         if (shouldSeekToResumePosition(vlc.time.coerceAtLeast(0L), target)) {
-            // 使用 fast=true 落到最近关键帧，避免精确追帧期间声音先出好几秒而画面卡住。
-            vlc.setTime(target, true)
+            // 配合 280ms 防抖与 --drop-late-frames，使用 fast=false 做精准音画对齐定位。
+            vlc.setTime(target, false)
         }
     }
 
@@ -224,8 +237,8 @@ class VlcPlaybackEngine(context: Context, private val mode: DecoderMode) : Playb
             if (state == Player.STATE_ENDED) changeState(Player.STATE_READY)
             if (vlc.isSeekable && duration > 0L) {
                 pendingPosition = null
-                // 快进/拖动优先快速定位到关键帧，避免精确 seek 追帧导致先出声音后出画面。
-                vlc.setTime(target, true)
+                // 配合方向键 280ms 防抖合并，停手后用 fast=false 做一次精准定位，避免音画各落不同包导致错位。
+                vlc.setTime(target, false)
             } else {
                 pendingPosition = target
             }
@@ -241,12 +254,15 @@ class VlcPlaybackEngine(context: Context, private val mode: DecoderMode) : Playb
     }
     override fun selectSubtitle(key: String?) {
         if (released) return
-        vlc.spuTrack = if (key == null || key == "off") {
+        vlc.spuTrack = if (com.reelix.app.ui.screen.player.isSubtitleDisabledKey(key)) {
             -1
         } else {
-            key.removePrefix("vlc-spu:").toIntOrNull() ?: -1
+            key?.removePrefix("vlc-spu:")?.toIntOrNull() ?: -1
         }
         listeners.toList().forEach { it.onSubtitlesChanged() }
+    }
+    override fun setSubtitleDelayMs(delayMs: Long) {
+        if (!released) vlc.setSpuDelay(delayMs * 1_000L)
     }
     override fun createView(context: Context): View = VLCVideoLayout(context).apply {
         keepScreenOn = true

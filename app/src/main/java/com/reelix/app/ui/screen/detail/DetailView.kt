@@ -1165,12 +1165,11 @@ class DetailView(
     }
     private fun playbackRoute(): PlayRoute? = currentRoute()?.copy(episodes = visibleEpisodes())
     private fun showSelectedResource(episode: Episode) {
-        val mediaName = com.reelix.app.ui.component.episodeResourceName(episode)
-        val size = episode.sizeBytes?.takeIf { it > 0 }
-            ?.let { com.reelix.app.ui.component.formatMediaSize(it) }
-        val resource = context.getString(if (detail?.item?.fromLibrary == true)
-            R.string.library_current_resource else R.string.detail_current_episode,
-            listOfNotNull(mediaName, size).joinToString(" · "))
+        val summary = com.reelix.app.player.episodeResourceSummary(episode)
+        val resource = context.getString(
+            if (detail?.item?.fromLibrary == true) R.string.library_current_resource else R.string.detail_current_episode,
+            summary,
+        )
         selectedResource.text = routeMatchMessage?.let { context.getString(it) + "\n" + resource } ?: resource
     }
 
@@ -1593,17 +1592,7 @@ private class CastAvatarRow(context: Context) : HorizontalScrollView(context) {
             }, LinearLayout.LayoutParams(context.vDp(76), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = context.vDp(4)
             })
-            // 第二行固定显示身份/角色；缺角色时用“演员”，绝不重复显示姓名。
-            //
-            // ★ 豆瓣对「演自己」的条目会把 character 返回成“自己”，
-            //   之前只过滤了「和姓名相同」和「饰」前缀，于是整行都是“自己”。
-            //   自指角色统一归成“演员”。
-            val role = credit.role
-                ?.trim()
-                ?.removePrefix("饰")
-                ?.trim()
-                ?.takeIf { it.isNotBlank() && !it.isSelfReferential(credit.name) }
-                ?: "演员"
+            val role = formatCastCreditRole(credit.role, credit.name)
             card.addView(context.textView(role, 10f, ViewTheme.textTertiary, Gravity.CENTER).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
@@ -1666,6 +1655,26 @@ private val SELF_ROLE_LABELS = setOf(
     "self", "himself", "herself", "themselves", "themself",
     "self (voice)", "himself (voice)", "herself (voice)",
 )
+
+private val CAST_JOB_TITLES = setOf(
+    "导演", "演员", "编剧", "制片", "制片人", "监制", "配音", "主演",
+    "director", "actor", "actress", "writer", "producer",
+)
+
+/**
+ * 演职员第二行文案：职业标签保留原样，具体角色名统一加「饰·」前缀以便和职业/人名区分；
+ * 缺失或自指角色（如“自己”）统一回退为“演员”。
+ */
+internal fun formatCastCreditRole(rawRole: String?, personName: String): String {
+    val cleaned = rawRole
+        ?.trim()
+        ?.removePrefix("饰")
+        ?.trimStart('·', ':', '：', ' ', '\t')
+        ?.trim()
+        ?.takeIf { it.isNotBlank() && !it.isSelfReferential(personName) }
+        ?: return "演员"
+    return if (cleaned.lowercase() in CAST_JOB_TITLES) cleaned else "饰·$cleaned"
+}
 
 private class PlayButtonView(context: Context) : FrameLayout(context) {
     private val label = context.textView("播放", 14f, Color.BLACK, Gravity.CENTER)

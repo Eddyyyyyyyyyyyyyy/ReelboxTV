@@ -35,6 +35,7 @@ internal fun PlayerHost(
     progressRepo: ProgressRepository,
     playbackVm: PlaybackViewModel,
     playResolveState: PlaybackResolveState,
+    onSubtitleSizeChange: (Int) -> Unit = {},
     onBack: () -> Unit,
 ) {
     val warmUpScope = rememberCoroutineScope()
@@ -43,6 +44,8 @@ internal fun PlayerHost(
         defaultDecoder = DecoderMode.fromStored(settings.defaultDecoder),
         controlsHideSeconds = settings.controlsHideSeconds,
         panelSize = PlayerPanelSize.fromStored(settings.playerPanelSize),
+        initialSubtitleSize = settings.subtitleSize,
+        onSubtitleSizeChange = onSubtitleSizeChange,
         initialRouteIndex = target.routeIndex,
         initialEpisodeIndex = target.episodeIndex,
         initialRoute = target.route,

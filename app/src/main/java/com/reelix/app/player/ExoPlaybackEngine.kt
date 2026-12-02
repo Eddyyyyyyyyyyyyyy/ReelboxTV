@@ -17,7 +17,10 @@ import androidx.media3.ui.AspectRatioFrameLayout
 
 @UnstableApi
 class ExoPlaybackEngine(private val context: Context, mode: DecoderMode) : PlaybackEngine {
-    private val exo = PlayerFactory.create(context, mode)
+    @Volatile
+    private var subtitleDelayUs: Long = 0L
+    private var currentSubtitleSize: Int = com.reelix.app.ui.screen.player.SUBTITLE_SIZE_DEFAULT
+    private val exo = PlayerFactory.create(context, mode) { subtitleDelayUs }
     private val listeners = linkedSetOf<PlaybackEngine.Listener>()
     private var released = false
     private var restoreAudio: AudioPreference? = null
@@ -144,10 +147,11 @@ class ExoPlaybackEngine(private val context: Context, mode: DecoderMode) : Playb
         exo.trackSelectionParameters = builder.build()
     }
     override fun selectSubtitle(key: String?) {
+        val disabled = com.reelix.app.ui.screen.player.isSubtitleDisabledKey(key)
         val builder = exo.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, key == null)
-        if (key != null && key != "off") {
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, disabled)
+        if (!disabled && key != null) {
             exo.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.forEachIndexed { gi, group ->
                 (0 until group.length).firstOrNull { "exo-text:$gi:$it" == key }?.let {
                     builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, it))
@@ -155,6 +159,15 @@ class ExoPlaybackEngine(private val context: Context, mode: DecoderMode) : Playb
             }
         }
         exo.trackSelectionParameters = builder.build()
+    }
+    override fun setSubtitleSize(size: Int) {
+        currentSubtitleSize = com.reelix.app.ui.screen.player.clampSubtitleSize(size)
+        lastPlayerView?.subtitleView?.setFractionalTextSize(
+            com.reelix.app.ui.screen.player.exoSubtitleFractionalSize(currentSubtitleSize),
+        )
+    }
+    override fun setSubtitleDelayMs(delayMs: Long) {
+        subtitleDelayUs = delayMs * 1_000L
     }
     override fun play() { if (!released) exo.play() }
     override fun pause() { if (!released) exo.pause() }
@@ -185,7 +198,10 @@ class ExoPlaybackEngine(private val context: Context, mode: DecoderMode) : Playb
             else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
         }
         applySurfaceScale(playerView, scale)
-        playerView.subtitleView?.setBottomPaddingFraction(if (controlsVisible) 0.22f else 0.08f)
+        playerView.subtitleView?.apply {
+            setFractionalTextSize(com.reelix.app.ui.screen.player.exoSubtitleFractionalSize(currentSubtitleSize))
+            setBottomPaddingFraction(if (controlsVisible) 0.22f else 0.08f)
+        }
     }
 
     private fun applySurfaceScale(playerView: PlayerView, scale: String) {

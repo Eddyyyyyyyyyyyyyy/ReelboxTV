@@ -82,6 +82,12 @@ class PlayerHeaderPresentationTest {
         assertNull(header(Episode(1, "old", originalName = "Test Movie"), movie).episodeLabel)
     }
 
+    @Test fun `movie filename matching title still shows in secondaryLine with extension`() {
+        val episode = Episode(1, "1", "alist", "/movie/Test Movie.mkv")
+        assertEquals("Test Movie.mkv", header(episode, movie).fileName)
+        assertEquals("Test Movie.mkv", header(episode, movie).secondaryLine(null))
+    }
+
     @Test fun `generic movie labels and list numbers are not episodes`() {
         listOf("", "正片", "播放", "在线播放", "电影", "01", "第1集").forEach {
             val value = header(Episode(1, it), movie)
@@ -132,5 +138,25 @@ class PlayerHeaderPresentationTest {
         assertEquals("18.5 Mbps",
             playerHeaderPresentation(movie, episode, null, 18_500_000).resolutionLabel)
         assertNull(playerHeaderPresentation(movie, episode, null, 0).resolutionLabel)
+    }
+
+    @Test fun `library resource summary includes filename and size while online uses secondary line`() {
+        val libMovie = movie.copy(fromLibrary = true)
+        val libEpisode = Episode(
+            index = 1,
+            name = "01",
+            flag = "alist",
+            playId = "/movie/沙丘.mkv",
+            originalName = "沙丘.mkv",
+            sizeBytes = 85_899_345_920L,
+        )
+        val libHeader = playerHeaderPresentation(libMovie, libEpisode, null)
+        assertEquals("沙丘.mkv · 80.0GB", playerResourceBody(libMovie, libEpisode, libHeader, null))
+
+        val onlineEpisode = Episode(1, "第1集", originalName = "沙丘.2021.2160p.mp4", sizeBytes = 10_737_418_240L)
+        val onlineHeader = playerHeaderPresentation(movie, onlineEpisode, null)
+        assertEquals("沙丘.2021.2160p.mp4", playerResourceBody(movie, onlineEpisode, onlineHeader, null))
+
+        assertNull(playerResourceBody(libMovie, null, playerHeaderPresentation(libMovie, null, null), null))
     }
 }
