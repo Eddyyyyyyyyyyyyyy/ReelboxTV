@@ -103,6 +103,8 @@ interface PlaybackEngine {
     fun setPlaybackSpeed(speed: Float)
     fun selectAudio(key: String?)
     fun selectSubtitle(key: String?)
+    fun setSubtitleSize(size: Int) {}
+    fun setSubtitleDelayMs(delayMs: Long) {}
     fun createView(context: Context): View
     fun updateView(view: View, scale: String, controlsVisible: Boolean)
     fun addListener(listener: Listener)

@@ -17,3 +17,4 @@
 *.iml
 *.jks
 *.keystore
+/keystore.properties

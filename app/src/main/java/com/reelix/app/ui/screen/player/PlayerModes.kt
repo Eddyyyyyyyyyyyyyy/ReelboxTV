@@ -148,3 +148,21 @@ object AspectHelper {
         }
     }
 }
+
+/**
+ * 方向键连续快进/快退时的目标时间累加器：
+ * 连续按键期间基于 [pendingTargetMs] 叠加步长，停手后再一次性下发给播放器，
+ * 避免 LibVLC 高频重建缓冲导致音画时钟错乱。
+ */
+fun accumulateSeekTarget(
+    pendingTargetMs: Long?,
+    currentPositionMs: Long,
+    durationMs: Long,
+    direction: Int,
+    stepMs: Long,
+): Long? {
+    if (direction == 0 || durationMs <= 0L) return null
+    val base = pendingTargetMs ?: currentPositionMs.coerceAtLeast(0L)
+    val delta = if (direction < 0) -stepMs else stepMs
+    return (base + delta).coerceIn(0L, durationMs)
+}

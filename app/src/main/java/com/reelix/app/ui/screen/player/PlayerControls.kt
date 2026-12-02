@@ -61,7 +61,7 @@ import com.reelix.app.data.model.MediaItem
 import com.reelix.app.data.model.PlayRoute
 import com.reelix.app.player.VideoResolution
 import com.reelix.app.player.playerHeaderPresentation
-import com.reelix.app.player.secondaryLine
+import com.reelix.app.player.playerResourceBody
 import com.reelix.app.ui.component.FocusLevel
 import com.reelix.app.ui.component.FocusableSurface
 import com.reelix.app.ui.component.KeyRouting
@@ -305,9 +305,20 @@ private fun BoxScope.ControlBar(
     val header = remember(item, currentEpisode, videoResolution, videoBitrate) {
         playerHeaderPresentation(item, currentEpisode, videoResolution?.label, videoBitrate)
     }
-    val episodeLabel = header.secondaryLine(header.episodeNumber?.let {
-        stringResource(R.string.player_header_episode_number, it)
-    })
+    val episodeBody = playerResourceBody(
+        item = item,
+        episode = currentEpisode,
+        header = header,
+        numberLabel = header.episodeNumber?.let {
+            stringResource(R.string.player_header_episode_number, it)
+        },
+    )
+    val episodeLabel = episodeBody?.let {
+        stringResource(
+            if (item.fromLibrary) R.string.library_current_resource else R.string.detail_current_episode,
+            it,
+        )
+    }
     val networkText = when (playerNetworkState(isPlaying, transferActivity, networkBps)) {
         PlayerNetworkState.PAUSED -> "0.0 MB/s"
         PlayerNetworkState.CONNECTING -> stringResource(R.string.player_network_connecting)
@@ -326,7 +337,7 @@ private fun BoxScope.ControlBar(
             horizontalArrangement = Arrangement.spacedBy(24.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            Column(Modifier.weight(0.6f)) {
+            Column(Modifier.weight(1f)) {
                 Text(
                     text = header.title,
                     style = TextStyle(fontSize = scale.sp(24f), fontWeight = FontWeight.Bold),
@@ -339,7 +350,7 @@ private fun BoxScope.ControlBar(
                         text = label,
                         style = TextStyle(fontSize = scale.sp(16f), fontWeight = FontWeight.Medium),
                         color = Color.White.at(0.85f),
-                        maxLines = 1,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 4.dp),
                     )
@@ -357,7 +368,6 @@ private fun BoxScope.ControlBar(
             }
             Column(
                 horizontalAlignment = Alignment.End,
-                modifier = Modifier.weight(0.4f),
             ) {
                 Text(networkText, style = TextStyle(fontSize = scale.sp(12f)), color = Color.White.at(0.85f),
                     maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)

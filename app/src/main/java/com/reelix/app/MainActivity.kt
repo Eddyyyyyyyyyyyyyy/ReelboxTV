@@ -1207,6 +1207,9 @@ private fun ReelboxRoot(
                     progressRepo = progressRepo,
                     playbackVm = playbackVm,
                     playResolveState = playResolveState,
+                    onSubtitleSizeChange = { size ->
+                        settingsRepo.update { it.copy(subtitleSize = size) }
+                    },
                     onBack = {
                         playing = null
                         restoreDetailEpisodeFocus = true

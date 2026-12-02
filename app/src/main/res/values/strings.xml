@@ -162,6 +162,9 @@
     <string name="decoder_default_hint">播放页可临时切换，切换时会重新准备视频并保留进度。软解使用设备提供的软件解码器，部分格式可能不支持或播放不流畅。</string>
     <string name="player_audio">音轨</string>
     <string name="player_subtitle">字幕</string>
+    <string name="player_subtitle_adjust">字幕调整</string>
+    <string name="player_subtitle_size_minus">字号-</string>
+    <string name="player_subtitle_size_plus">字号+</string>
     <string name="player_subtitle_off">关闭字幕</string>
     <string name="player_subtitle_track">字幕轨 %1$d</string>
     <string name="player_audio_auto">自动选择</string>
