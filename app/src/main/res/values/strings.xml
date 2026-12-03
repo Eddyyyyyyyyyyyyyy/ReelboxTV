@@ -266,7 +266,7 @@
     <string name="library_current_resource">当前文件：%1$s</string>
     <string name="detail_current_episode">当前选集：%1$s</string>
     <string name="library_choose_section">选择季／章</string>
-    <string name="library_section_button">季／章 · %1$s</string>
+    <string name="library_section_button">%1$s</string>
     <string name="library_all_episodes">全部选集</string>
     <string name="library_section_season">第 %1$s 季</string>
     <string name="library_section_chapter">第 %1$s 章</string>

@@ -40,8 +40,8 @@ fun standardDetailActions(density: Float): DetailActionPresentation {
         playWidthPx = pixels(260),
         playHeightPx = pixels(46),
         playTextPx = 14f * density,
-        // Tool widths are resolved per visible button; two slots keep folder + artwork aligned.
-        toolWidthsPx = listOf(pixels(170), pixels(170)),
+        // Tool widths are resolved per visible button; 126 + 8 + 126 = 260dp aligns with the play button above.
+        toolWidthsPx = listOf(pixels(126), pixels(126)),
         toolHeightPx = pixels(40),
         toolTextPx = 13f * density,
         gapPx = pixels(8),
