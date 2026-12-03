@@ -232,7 +232,7 @@ class SettingsWebServer(
 
     // ────────────────── HTML ──────────────────
 
-    private fun renderPage(snap: ServerSnapshot): String {
+    internal fun renderPage(snap: ServerSnapshot): String {
         val categories = snap.groups.joinToString("\n") { group ->
             """
 <button class="category" type="button" data-category="${esc(group.key)}">
@@ -418,7 +418,7 @@ ${sections}
       status.textContent = '保存中…';
       try {
         const body = new URLSearchParams(new FormData(subscriptionForm));
-        const response = await fetch(subscriptionForm.action,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body:body});
+        const response = await fetch(subscriptionForm.getAttribute('action'),{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body:body});
         if (!response.ok) throw new Error('保存失败（HTTP ' + response.status + '）');
         window.location.reload();
       } catch (error) {
@@ -446,7 +446,7 @@ ${sections}
     status.textContent = '保存中…';
     try {
       const body = new URLSearchParams(new FormData(form));
-      const response = await fetch(form.action, {
+      const response = await fetch(form.getAttribute('action'), {
         method: 'POST',
         headers: {'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'},
         body

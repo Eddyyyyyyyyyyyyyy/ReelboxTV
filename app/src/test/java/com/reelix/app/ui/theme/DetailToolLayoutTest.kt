@@ -1,6 +1,7 @@
 package com.reelix.app.ui.theme
 
 import com.reelix.app.ui.theme.layout.resolveDetailToolLayouts
+import com.reelix.app.ui.theme.layout.standardDetailActions
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -42,5 +43,12 @@ class DetailToolLayoutTest {
         )
         assertEquals(260, layouts[0].widthPx)
         assertEquals(0, layouts[0].leftMarginPx)
+    }
+
+    @Test
+    fun standardDetailActionsAlignsTwoToolsWithPlayButtonWidth() {
+        val actions = standardDetailActions(density = 2f)
+        assertEquals(2, actions.toolWidthsPx.size)
+        assertEquals(actions.playWidthPx, actions.toolWidthsPx.sum() + actions.gapPx)
     }
 }
