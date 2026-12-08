@@ -198,14 +198,21 @@ class HomeView(
         //   又会被它夺走。这里先把子项聚焦能力关掉，等用户按「下」进入内容区
         //   （focusFirst）再打开。详见 HomeHistoryView.autoFocusEnabled。
         grid.autoFocusEnabled = false
+        if (theme == null) {
+            // 原生主题下首页历史网格设为透明，让全屏 Hero 背景图延伸到海报下方。
+            grid.setBackgroundColor(Color.TRANSPARENT)
+        }
 
         addView(
             hero,
-            LayoutParams(LayoutParams.MATCH_PARENT, context.vDp(420)),
+            LayoutParams(
+                LayoutParams.MATCH_PARENT,
+                if (theme == null) LayoutParams.MATCH_PARENT else context.vDp(420),
+            ),
         )
 
         content.orientation = LinearLayout.VERTICAL
-        content.setPadding(0, context.vDp(100), 0, 0)
+        content.setPadding(0, context.vDp(52), 0, 0)
         addView(
             content,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
@@ -236,7 +243,7 @@ class HomeView(
             header,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                context.vDp(40),
+                context.vDp(34),
             ),
         )
 
@@ -574,8 +581,9 @@ class HomeView(
             updateTheme()
             return
         }
-        val heroTarget = if (enabled) -context.vDp(420).toFloat() else 0f
-        val contentTarget = if (enabled) 0f else context.vDp(320).toFloat()
+        val heroHeight = hero.height.takeIf { it > 0 } ?: context.vDp(540)
+        val heroTarget = if (enabled) -heroHeight.toFloat() else 0f
+        val contentTarget = if (enabled) 0f else context.vDp(404).toFloat()
 
         animator?.cancel()
         if (!animate) {
@@ -806,7 +814,8 @@ private class HeroView(
                 Gravity.BOTTOM or Gravity.START,
             ).apply {
                 leftMargin = context.vDp(48)
-                bottomMargin = context.vDp(40)
+                // 原生主题下 Hero 铺满全屏（540dp），底边距配合底部海报下沉保持协调。
+                bottomMargin = context.vDp(124)
             }
         }
 
@@ -1040,13 +1049,12 @@ private class HeroGradientView(context: Context) : View(context) {
         paint.shader = LinearGradient(
             0f, 0f, w, 0f,
             intArrayOf(
-                backdrop,
-                Color.argb(250, 11, 11, 13),
-                Color.argb(184, 11, 11, 13),
-                Color.argb(64, 11, 11, 13),
+                Color.argb(230, 8, 8, 9),
+                Color.argb(185, 8, 8, 9),
+                Color.argb(95, 8, 8, 9),
                 Color.TRANSPARENT,
             ),
-            floatArrayOf(0f, 0.28f, 0.48f, 0.68f, 0.84f),
+            floatArrayOf(0f, 0.24f, 0.42f, 0.58f),
             Shader.TileMode.CLAMP,
         )
         canvas.drawRect(0f, 0f, w, h, paint)
@@ -1054,12 +1062,13 @@ private class HeroGradientView(context: Context) : View(context) {
         paint.shader = LinearGradient(
             0f, 0f, 0f, h,
             intArrayOf(
-                Color.argb(140, 11, 11, 13),
+                Color.argb(110, 8, 8, 9),
                 Color.TRANSPARENT,
                 Color.TRANSPARENT,
-                backdrop,
+                Color.argb(95, 8, 8, 9),
+                Color.argb(145, 8, 8, 9),
             ),
-            floatArrayOf(0f, 0.25f, 0.62f, 1f),
+            floatArrayOf(0f, 0.16f, 0.70f, 0.86f, 1f),
             Shader.TileMode.CLAMP,
         )
         canvas.drawRect(0f, 0f, w, h, paint)

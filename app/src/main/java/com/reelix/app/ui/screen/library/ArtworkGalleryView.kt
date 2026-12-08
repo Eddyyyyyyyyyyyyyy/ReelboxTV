@@ -11,7 +11,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
+import android.widget.ScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -84,7 +84,7 @@ internal class ArtworkGalleryView(
     private val clearQueryButton = actionButton(context.getString(R.string.library_artwork_clear_query)) {
         searchInput.setText("")
     }
-    private val filterAll = actionButton(context.getString(R.string.library_artwork_gallery_all)) { setFilter(null) }
+    private val filterAll = actionButton(context.getString(R.string.library_artwork_gallery_all), focusSwitchDelayMs = 400L) { setFilter(null) }
     private val filterChips = linkedMapOf<LibraryArtworkSource, TextView>()
     private val portrait = ImageView(context).apply {
         scaleType = ImageView.ScaleType.CENTER_CROP
@@ -113,6 +113,10 @@ internal class ArtworkGalleryView(
     private val main = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
     private val previewColumn = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val previewRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+    private val compactMetaColumn = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
     private val railColumn = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val railStack = FrameLayout(context)
     private val actions = LinearLayout(context).apply {
@@ -120,15 +124,15 @@ internal class ArtworkGalleryView(
         gravity = Gravity.END
         visibility = GONE
     }
-    // Two rows of small posters, scrolling horizontally together.
-    private val railScroll = HorizontalScrollView(context).apply {
-        isHorizontalScrollBarEnabled = false
+    // 左侧竖向多列海报网格，可向下滚动浏览。
+    private val railScroll = ScrollView(context).apply {
+        isVerticalScrollBarEnabled = false
         isFocusable = false
         clipToPadding = true
         setPadding(context.vDp(4), context.vDp(4), context.vDp(4), context.vDp(4))
     }
     private val railColumns = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
+        orientation = LinearLayout.VERTICAL
         gravity = Gravity.TOP
     }
     private val empty = context.textView(
@@ -147,6 +151,7 @@ internal class ArtworkGalleryView(
     private var pendingCandidateFocus = false
     private var lastRailHeight = 0
     private var canUseSelection = false
+    private var previewLoadRunnable: Runnable? = null
 
     init {
         setBackgroundColor(ViewTheme.backdrop)
@@ -190,7 +195,7 @@ internal class ArtworkGalleryView(
             val chips = buildList {
                 add(filterAll)
                 ordered.forEach { source ->
-                    add(actionButton(sourceLabel(source)) { setFilter(source) }.also { filterChips[source] = it })
+                    add(actionButton(sourceLabel(source), focusSwitchDelayMs = 400L) { setFilter(source) }.also { filterChips[source] = it })
                 }
             }
             chips.forEachIndexed { index, chip ->
@@ -208,29 +213,21 @@ internal class ArtworkGalleryView(
 
         // 同步资料开关已移除：固定同步，不再让用户二选一。
 
-        // Portrait and landscape are shown side by side so neither gets clipped.
-        previewRow.addView(portrait, LinearLayout.LayoutParams(context.vDp(132), context.vDp(198)))
-        previewRow.addView(landscape, LinearLayout.LayoutParams(context.vDp(190), context.vDp(107)).apply {
-            leftMargin = context.vDp(8)
-        })
-        previewColumn.addView(previewCounter, LinearLayout.LayoutParams(context.vDp(340), LayoutParams.WRAP_CONTENT))
-        previewColumn.addView(previewRow, LinearLayout.LayoutParams(context.vDp(340), LayoutParams.WRAP_CONTENT))
-        previewColumn.addView(candidateTitle, LinearLayout.LayoutParams(context.vDp(340), LayoutParams.WRAP_CONTENT).apply {
-            topMargin = context.vDp(6)
-        })
-        previewColumn.addView(candidateMeta, LinearLayout.LayoutParams(context.vDp(340), LayoutParams.WRAP_CONTENT))
-        previewColumn.addView(backdropStatus, LinearLayout.LayoutParams(context.vDp(340), LayoutParams.WRAP_CONTENT))
-        main.addView(previewColumn, LinearLayout.LayoutParams(context.vDp(340), LayoutParams.MATCH_PARENT))
-
+        // 方案 B：左侧竖向 5 列海报墙 + 右侧上下大图预览区。
         railStack.addView(empty, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         railScroll.addView(railColumns, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT,
+            LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ))
         railStack.addView(railScroll, FrameLayout.LayoutParams(
             LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT,
         ))
         railColumn.addView(railStack, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-        main.addView(railColumn, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
+        main.addView(railColumn, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+
+        previewColumn.addView(previewCounter, LinearLayout.LayoutParams(context.vDp(PREVIEW_COLUMN_DP), LayoutParams.WRAP_CONTENT))
+        previewColumn.addView(previewRow, LinearLayout.LayoutParams(context.vDp(PREVIEW_COLUMN_DP), LayoutParams.WRAP_CONTENT))
+        layoutCompactPreview()
+        main.addView(previewColumn, LinearLayout.LayoutParams(context.vDp(PREVIEW_COLUMN_DP), LayoutParams.MATCH_PARENT).apply {
             leftMargin = context.vDp(16)
         })
         content.addView(main, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply {
@@ -245,7 +242,7 @@ internal class ArtworkGalleryView(
             when (code) {
                 KeyEvent.KEYCODE_DPAD_UP -> {
                     if (largePreview) useButton.requestFocus()
-                    else filterAll.requestFocus()
+                    else (filterBy?.let { filterChips[it] } ?: filterAll).requestFocus()
                     true
                 }
                 KeyEvent.KEYCODE_DPAD_DOWN -> {
@@ -255,6 +252,18 @@ internal class ArtworkGalleryView(
             }
         }
         searchInput.setOnEditorActionListener { _, _, _ -> onSearch(query()); true }
+        listOf(searchInput, searchButton, deleteCharButton, clearQueryButton).forEach { control ->
+            control.setOnKeyListener { _, code, event ->
+                if (code == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN) {
+                    if (!com.reelix.app.BuildConfig.PUBLIC_BUILD) {
+                        focusCurrentFilterChip()
+                    } else {
+                        (cards.getOrNull(selectedIndex) ?: cards.firstOrNull())?.requestFocus()
+                    }
+                    true
+                } else false
+            }
+        }
         useButton.setOnKeyListener { _, code, event ->
             if (largePreview && (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
@@ -264,14 +273,14 @@ internal class ArtworkGalleryView(
             } else false
         }
         main.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
-            if (largePreview && (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop)) {
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
                 applyPreviewSizes()
             }
         }
-        railScroll.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
-            val height = bottom - top
-            if (height > 0 && height != lastRailHeight && height != oldBottom - oldTop) {
-                lastRailHeight = height
+        railScroll.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            val width = right - left
+            if (width > 0 && width != lastRailHeight && width != oldRight - oldLeft) {
+                lastRailHeight = width
                 if (cards.isNotEmpty()) post { rebuildVisibleCards(focusFirst = false) }
             }
         }
@@ -343,14 +352,9 @@ internal class ArtworkGalleryView(
     }
 
     fun focusCandidates() {
-        pendingCandidateFocus = true
-        railScroll.post {
-            if (cards.isNotEmpty()) {
-                pendingCandidateFocus = false
-                focusFirstCandidate()
-            } else {
-                filterAll.requestFocus()
-            }
+        pendingCandidateFocus = false
+        deleteCharButton.post {
+            if (isAttachedToWindow && !largePreview) deleteCharButton.requestFocus()
         }
     }
 
@@ -378,9 +382,15 @@ internal class ArtworkGalleryView(
     fun query(): String = searchInput.text?.toString()?.trim().orEmpty()
 
     fun disposeImages() {
+        cancelPendingPreviewLoad()
         backdrop.dispose()
         portrait.dispose()
         landscape.dispose()
+    }
+
+    private fun cancelPendingPreviewLoad() {
+        previewLoadRunnable?.let(::removeCallbacks)
+        previewLoadRunnable = null
     }
 
     private fun focusFirstCandidate() {
@@ -393,10 +403,11 @@ internal class ArtworkGalleryView(
         val visible = visibleCandidates()
         if (visible.isEmpty()) return
         val previousCandidate = selectedCandidate
-        val cell = artworkRailCellSize(
-            railHeightPx = (railScroll.height - railScroll.paddingTop - railScroll.paddingBottom)
-                .takeIf { it > 0 } ?: context.vDp(350),
-            gapPx = context.vDp(6),
+        val cell = artworkGridCellSize(
+            gridWidthPx = (railScroll.width - railScroll.paddingLeft - railScroll.paddingRight)
+                .takeIf { it > 0 } ?: context.vDp(540),
+            columns = GRID_COLUMNS,
+            gapPx = context.vDp(10),
             labelHeightPx = context.vDp(22),
         )
         rebuildCards(visible, cell)
@@ -409,6 +420,7 @@ internal class ArtworkGalleryView(
     }
 
     private fun clearPreview() {
+        cancelPendingPreviewLoad()
         portrait.dispose()
         landscape.dispose()
         portrait.setImageDrawable(null)
@@ -432,9 +444,11 @@ internal class ArtworkGalleryView(
     private fun select(index: Int) {
         val candidate = visibleCandidates().getOrNull(index) ?: return
         if (selectedIndex == index && selectedCandidate == candidate) return
+        val previousIndex = selectedIndex
         selectedIndex = index
         selectedCandidate = candidate
-        cards.forEachIndexed { i, card -> card.setSelectedRing(i == index) }
+        if (previousIndex in cards.indices) cards[previousIndex].setSelectedRing(false)
+        cards.getOrNull(index)?.setSelectedRing(true)
         candidateTitle.text = listOfNotNull(candidate.title, candidate.year?.toString()).joinToString(" · ")
         candidateMeta.text = listOfNotNull(
             when (candidate.kind) {
@@ -453,6 +467,32 @@ internal class ArtworkGalleryView(
             },
         ).joinToString(" · ")
         portraitReady = false
+        backdropState = artworkBackdropState(candidate.backdrop, null)
+        backdropLoading = !candidate.backdrop.isNullOrBlank()
+        backdropStatus.text = context.getString(
+            if (candidate.backdrop.isNullOrBlank()) R.string.library_artwork_portrait_only
+            else R.string.library_artwork_backdrop_pending,
+        )
+        if (largePreview) {
+            cards.getOrNull(index)?.let {
+                useButton.nextFocusLeftId = it.id
+            }
+        }
+        updatePreviewCounter()
+        updateUseState()
+
+        cancelPendingPreviewLoad()
+        val delayMs = if (previousIndex < 0 || largePreview) 0L else PREVIEW_LOAD_DEBOUNCE_MS
+        val task = Runnable {
+            if (isAttachedToWindow && selectedCandidate == candidate) {
+                loadPreviewImages(candidate)
+            }
+        }
+        previewLoadRunnable = task
+        if (delayMs == 0L) task.run() else postDelayed(task, delayMs)
+    }
+
+    private fun loadPreviewImages(candidate: LibraryArtworkCandidate) {
         portrait.dispose()
         portrait.setImageDrawable(null)
         portrait.load(candidate.poster) {
@@ -463,14 +503,9 @@ internal class ArtworkGalleryView(
                 onError = { _, _ -> portraitReady = false; updateUseState() },
             )
         }
-        backdropState = artworkBackdropState(candidate.backdrop, null)
-        backdropLoading = !candidate.backdrop.isNullOrBlank()
         landscape.dispose()
         landscape.setImageDrawable(null)
-        if (candidate.backdrop.isNullOrBlank()) {
-            backdropStatus.text = context.getString(R.string.library_artwork_portrait_only)
-        } else {
-            backdropStatus.text = context.getString(R.string.library_artwork_backdrop_pending)
+        if (!candidate.backdrop.isNullOrBlank()) {
             landscape.load(candidate.backdrop) {
                 size(1280, 720)
                 crossfade(false)
@@ -499,18 +534,12 @@ internal class ArtworkGalleryView(
         backdrop.dispose()
         backdrop.setImageDrawable(null)
         if (!candidate.backdrop.isNullOrBlank()) {
+            // 背景图有半透明黑遮罩，降采样到 640×360 即可大幅减少解码与 GC 卡顿。
             backdrop.load(candidate.backdrop) {
-                size(1280, 720)
+                size(640, 360)
                 crossfade(false)
             }
         }
-        if (largePreview) {
-            cards.getOrNull(index)?.let {
-                useButton.nextFocusLeftId = it.id
-            }
-        }
-        updatePreviewCounter()
-        updateUseState()
     }
 
     private fun switchCandidate(delta: Int) {
@@ -590,7 +619,11 @@ internal class ArtworkGalleryView(
         view.setTextColor(if (focused || active) Color.BLACK else ViewTheme.textPrimary)
     }
 
-    private fun actionButton(label: String, onClick: () -> Unit): TextView =
+    private fun actionButton(
+        label: String,
+        focusSwitchDelayMs: Long? = null,
+        onClick: () -> Unit,
+    ): TextView =
         context.textView(label, 13f, ViewTheme.textPrimary, Gravity.CENTER).apply {
             isFocusable = true
             isFocusableInTouchMode = true
@@ -600,8 +633,26 @@ internal class ArtworkGalleryView(
                 ViewTheme.surfaceElevated, ViewTheme.surfaceHigh, context.vDp(6),
                 context.vDp(2), ViewTheme.focusRing,
             )
-            setOnClickListener { onClick() }
-            setOnFocusChangeListener { _, _ -> styleSegment(this, this.tag == true) }
+            val autoSelect = focusSwitchDelayMs?.let { delay ->
+                com.reelix.app.ui.component.FocusAutoSelectController(this, delay, { this.tag == true }, onClick)
+            }
+            setOnClickListener {
+                autoSelect?.cancel()
+                onClick()
+            }
+            setOnFocusChangeListener { _, focused ->
+                autoSelect?.onFocusChanged(focused)
+                styleSegment(this, this.tag == true)
+            }
+            if (focusSwitchDelayMs != null) {
+                setOnKeyListener { _, code, event ->
+                    if (code == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN) {
+                        val target = cards.getOrNull(selectedIndex) ?: cards.firstOrNull()
+                        target?.requestFocus()
+                        true
+                    } else false
+                }
+            }
         }
 
     private fun openLargePreview(index: Int) {
@@ -636,24 +687,71 @@ internal class ArtworkGalleryView(
         updatePreviewCounter()
     }
 
+    private fun detachPreviewChildren() {
+        listOf(portrait, landscape, compactMetaColumn, candidateTitle, candidateMeta, backdropStatus).forEach { v ->
+            (v.parent as? ViewGroup)?.removeView(v)
+        }
+    }
+
+    private fun layoutCompactPreview() {
+        val gap = context.vDp(8)
+        val availableWidth = context.vDp(PREVIEW_COLUMN_DP)
+        val availableHeight = main.height.takeIf { it > 0 } ?: context.vDp(300)
+        val size = artworkCompactStackPreviewSize(
+            availableWidthPx = availableWidth,
+            availableHeightPx = availableHeight,
+            gapPx = gap,
+        )
+        detachPreviewChildren()
+        previewRow.orientation = LinearLayout.HORIZONTAL
+        previewRow.gravity = Gravity.CENTER_VERTICAL
+        previewRow.addView(portrait, LinearLayout.LayoutParams(size.portraitWidthPx, size.portraitHeightPx))
+
+        candidateTitle.maxLines = 2
+        candidateTitle.ellipsize = TextUtils.TruncateAt.END
+        candidateTitle.gravity = Gravity.START
+        candidateMeta.gravity = Gravity.START
+        backdropStatus.gravity = Gravity.START
+        candidateTitle.visibility = VISIBLE
+        candidateMeta.visibility = VISIBLE
+        backdropStatus.visibility = VISIBLE
+        compactMetaColumn.addView(candidateTitle, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        compactMetaColumn.addView(candidateMeta, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.vDp(6)
+        })
+        compactMetaColumn.addView(backdropStatus, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.vDp(4)
+        })
+        previewRow.addView(compactMetaColumn, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = context.vDp(12)
+        })
+
+        previewRow.layoutParams = LinearLayout.LayoutParams(availableWidth, LayoutParams.WRAP_CONTENT)
+        previewColumn.addView(landscape, LinearLayout.LayoutParams(size.landscapeWidthPx, size.landscapeHeightPx).apply {
+            topMargin = gap
+        })
+        previewColumn.layoutParams = LinearLayout.LayoutParams(availableWidth, LayoutParams.MATCH_PARENT).apply {
+            leftMargin = context.vDp(16)
+        }
+    }
+
     private fun applyPreviewSizes() {
         if (!largePreview) {
-            portrait.layoutParams = LinearLayout.LayoutParams(context.vDp(132), context.vDp(198))
-            landscape.layoutParams = LinearLayout.LayoutParams(context.vDp(190), context.vDp(107)).apply {
-                leftMargin = context.vDp(8)
-            }
-            previewRow.layoutParams = LinearLayout.LayoutParams(context.vDp(340), LayoutParams.WRAP_CONTENT)
-            previewColumn.layoutParams = LinearLayout.LayoutParams(context.vDp(340), LayoutParams.MATCH_PARENT)
-            previewCounter.layoutParams = LinearLayout.LayoutParams(context.vDp(340), LayoutParams.WRAP_CONTENT)
-            candidateTitle.layoutParams = LinearLayout.LayoutParams(context.vDp(340), LayoutParams.WRAP_CONTENT)
-                .apply { topMargin = context.vDp(6) }
-            candidateMeta.layoutParams = LinearLayout.LayoutParams(context.vDp(340), LayoutParams.WRAP_CONTENT)
-            backdropStatus.layoutParams = LinearLayout.LayoutParams(context.vDp(340), LayoutParams.WRAP_CONTENT)
-            candidateTitle.gravity = Gravity.START
-            candidateMeta.gravity = Gravity.START
-            backdropStatus.gravity = Gravity.START
+            layoutCompactPreview()
             return
         }
+        detachPreviewChildren()
+        candidateTitle.maxLines = 1
+        candidateTitle.visibility = VISIBLE
+        candidateMeta.visibility = VISIBLE
+        backdropStatus.visibility = VISIBLE
+        previewRow.orientation = LinearLayout.HORIZONTAL
+        previewRow.gravity = Gravity.CENTER_VERTICAL
+        previewRow.addView(portrait)
+        previewRow.addView(landscape)
+        previewColumn.addView(candidateTitle)
+        previewColumn.addView(candidateMeta)
+        previewColumn.addView(backdropStatus)
         content.post {
             if (!largePreview || main.width <= 0 || main.height <= 0) return@post
             val textHeight = context.vDp(22) + candidateTitle.height + candidateMeta.height + backdropStatus.height
@@ -684,25 +782,64 @@ internal class ArtworkGalleryView(
     private fun rebuildCards(items: List<LibraryArtworkCandidate>, cell: ArtworkRailCellSize) {
         railColumns.removeAllViews()
         cards.clear()
-        // Two columns per page; each column stacks two small posters.
-        items.chunked(2).forEach { pair ->
-            val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-            pair.forEachIndexed { offset, candidate ->
+        val rows = items.chunked(GRID_COLUMNS)
+        rows.forEachIndexed { rowIndex, rowItems ->
+            val rowView = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+            rowItems.forEachIndexed { colIndex, candidate ->
                 val index = cards.size
                 val card = CandidateCard(context, cell.imageHeightPx, cell.labelHeightPx)
                 card.id = View.generateViewId()
                 card.layoutParams = LinearLayout.LayoutParams(cell.widthPx, cell.heightPx).apply {
-                    bottomMargin = if (offset == 0) context.vDp(6) else 0
+                    rightMargin = if (colIndex < GRID_COLUMNS - 1) context.vDp(10) else 0
                 }
-                card.onSelect = { select(index) }
+                card.onSelect = {
+                    select(index)
+                    scrollRowIntoView(rowView)
+                }
                 card.onClick = { openLargePreview(index) }
+                card.setOnKeyListener { _, code, event ->
+                    if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+                    when (code) {
+                        KeyEvent.KEYCODE_DPAD_UP -> if (rowIndex == 0) {
+                            focusCurrentFilterChip()
+                            true
+                        } else false
+                        KeyEvent.KEYCODE_DPAD_DOWN -> rowIndex == rows.lastIndex
+                        KeyEvent.KEYCODE_DPAD_LEFT -> colIndex == 0
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> colIndex == rowItems.lastIndex
+                        else -> false
+                    }
+                }
                 card.bind(candidate, false, sourceLabel(candidate))
-                column.addView(card)
+                rowView.addView(card)
                 cards += card
             }
-            railColumns.addView(column, LinearLayout.LayoutParams(cell.widthPx, LayoutParams.WRAP_CONTENT).apply {
-                rightMargin = context.vDp(8)
+            railColumns.addView(rowView, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = if (rowIndex < rows.lastIndex) context.vDp(10) else 0
             })
+        }
+    }
+
+    private fun focusCurrentFilterChip() {
+        val chip = if (!com.reelix.app.BuildConfig.PUBLIC_BUILD) {
+            filterBy?.let { filterChips[it] } ?: filterAll
+        } else {
+            searchButton
+        }
+        chip.requestFocus()
+    }
+
+    private fun scrollRowIntoView(rowView: View) {
+        railScroll.post {
+            if (!isAttachedToWindow) return@post
+            val top = rowView.top - context.vDp(4)
+            val bottom = rowView.bottom + context.vDp(4)
+            val visibleTop = railScroll.scrollY
+            val visibleBottom = visibleTop + railScroll.height
+            when {
+                top < visibleTop -> railScroll.smoothScrollTo(0, top.coerceAtLeast(0))
+                bottom > visibleBottom -> railScroll.smoothScrollTo(0, bottom - railScroll.height)
+            }
         }
     }
 
@@ -821,8 +958,10 @@ internal class ArtworkGalleryView(
         "${candidate.identity}|${candidate.source}|${candidate.poster}|${candidate.title}|${candidate.year}"
 
     private companion object {
-        const val PREVIEW_COLUMN_DP = 340
+        const val PREVIEW_COLUMN_DP = 380
         const val RAIL_GAP_DP = 16
         const val SEARCH_GAP_DP = 8
+        const val GRID_COLUMNS = 5
+        const val PREVIEW_LOAD_DEBOUNCE_MS = 150L
     }
 }

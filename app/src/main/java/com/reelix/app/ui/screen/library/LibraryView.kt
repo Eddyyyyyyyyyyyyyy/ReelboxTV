@@ -54,6 +54,7 @@ class LibraryView(
     private val refreshButton = FilterChip(
         context, context.getString(R.string.library_refresh),
         onClick = { if (!refreshing) onRefresh() },
+        onDown = { focusDownFromFilterRow() },
         onUp = onExitTop,
     )
     private val grid = PosterGridView(
@@ -67,7 +68,7 @@ class LibraryView(
                 tilePayload[tile.key]?.let(onOpenItem)
             }
         },
-        onExitUp = { firstChip()?.requestFocus() },
+        onExitUp = { selectedSourceChip()?.requestFocus() ?: firstChip()?.requestFocus() },
         onLongClick = { tile ->
             val entry = entriesById[tile.key]
             if (onDeleteEntry != null && entry != null &&
@@ -102,7 +103,7 @@ class LibraryView(
     init {
         orientation = LinearLayout.VERTICAL
         setBackgroundColor(ViewTheme.backdrop)
-        setPadding(0, context.vDp(84), 0, 0)
+        setPadding(0, context.vDp(68), 0, 0)
 
         val filterRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -119,8 +120,9 @@ class LibraryView(
                 context = context,
                 label = context.getString(f.labelRes),
                 onClick = { filter = f; browse.section = f.name; renderEntries() },
-                onDown = { grid.focusPosition(grid.currentPosition()) },
+                onDown = { focusDownFromFilterRow() },
                 onUp = onExitTop,
+                focusSwitchDelayMs = 400L,
             )
             chips[f] = chip
             filterRow.addView(chip, LayoutParams(LayoutParams.WRAP_CONTENT, context.vDp(36)).apply {
@@ -130,20 +132,11 @@ class LibraryView(
 
         filterRow.addView(View(context), LayoutParams(0, 1, 1f))
 
-        val refresh = refreshButton
-        refresh.setOnKeyListener { _, keyCode, event ->
-            if (keyCode == KeyEvent.KEYCODE_DPAD_UP && event.action == KeyEvent.ACTION_DOWN) {
-                onExitTop()
-                true
-            } else {
-                false
-            }
-        }
-        filterRow.addView(refresh)
+        filterRow.addView(refreshButton)
         filterRow.addView(FilterChip(
             context, context.getString(R.string.library_manage_directories),
             onClick = onManageDirectories,
-            onDown = { grid.focusPosition(grid.currentPosition()) },
+            onDown = { focusDownFromFilterRow() },
             onUp = onExitTop,
         ))
         filterRow.addView(
@@ -203,7 +196,8 @@ class LibraryView(
                 label = context.getString(R.string.library_filter_all),
                 onClick = { sourceFilter = null; renderEntries() },
                 onDown = { grid.focusPosition(grid.currentPosition()) },
-                onUp = onExitTop,
+                onUp = { firstChip()?.requestFocus() },
+                focusSwitchDelayMs = 400L,
             )
             sourceChips[""] = all
             sourceRow.addView(all, LayoutParams(LayoutParams.WRAP_CONTENT, context.vDp(32)).apply {
@@ -215,7 +209,8 @@ class LibraryView(
                     label = librarySourceLabel(sourceKey),
                     onClick = { sourceFilter = sourceKey; renderEntries() },
                     onDown = { grid.focusPosition(grid.currentPosition()) },
-                    onUp = onExitTop,
+                    onUp = { firstChip()?.requestFocus() },
+                    focusSwitchDelayMs = 400L,
                 )
                 sourceChips[sourceKey] = chip
                 sourceRow.addView(chip, LayoutParams(LayoutParams.WRAP_CONTENT, context.vDp(32)).apply {
@@ -332,6 +327,17 @@ class LibraryView(
     }
 
     private fun firstChip(): FilterChip? = chips[filter] ?: chips.values.firstOrNull()
+
+    private fun selectedSourceChip(): FilterChip? =
+        if (sourceRow.visibility == VISIBLE) {
+            sourceChips[sourceFilter ?: ""] ?: sourceChips.values.firstOrNull()
+        } else null
+
+    private fun focusDownFromFilterRow() {
+        if (selectedSourceChip()?.requestFocus() != true) {
+            grid.focusPosition(grid.currentPosition())
+        }
+    }
 
     override fun focusFirst(): Boolean = if (browse.entered && grid.visibility == VISIBLE) { grid.restoreFocus(browse.index); true } else firstChip()?.requestFocus() == true
 

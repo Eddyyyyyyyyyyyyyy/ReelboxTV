@@ -71,4 +71,31 @@ class ArtworkGalleryLayoutTest {
         assertTrue(size.columnWidthPx > 500)
         assertTrue(size.portraitHeightPx > 198)
     }
+
+    @Test
+    fun fiveColumnsAlwaysFitInsideGridWidth() {
+        listOf(360, 500, 720).forEach { gridWidth ->
+            val cell = artworkGridCellSize(gridWidth, columns = 5, gapPx = 10, labelHeightPx = 22)
+            assertTrue("five columns plus gaps must fit", cell.widthPx * 5 + 10 * 4 <= gridWidth)
+            assertEquals(cell.widthPx * 3 / 2, cell.imageHeightPx)
+            assertEquals(cell.imageHeightPx + 22, cell.heightPx)
+        }
+    }
+
+    @Test
+    fun compactStackPreviewFitsBothPortraitAndLandscapeInsideBounds() {
+        listOf(520, 600, 680).forEach { mainHeight ->
+            val size = artworkCompactStackPreviewSize(
+                availableWidthPx = 760,
+                availableHeightPx = mainHeight,
+                gapPx = 16,
+            )
+            assertTrue(size.portraitHeightPx + 16 + size.landscapeHeightPx <= mainHeight)
+            assertTrue(size.portraitWidthPx <= 760)
+            assertTrue(size.landscapeWidthPx <= 760)
+            assertTrue(size.landscapeWidthPx > size.portraitWidthPx)
+            assertTrue(kotlin.math.abs(size.portraitHeightPx * 2 / 3 - size.portraitWidthPx) <= 1)
+            assertTrue(kotlin.math.abs(size.landscapeWidthPx * 9 / 16 - size.landscapeHeightPx) <= 1)
+        }
+    }
 }
