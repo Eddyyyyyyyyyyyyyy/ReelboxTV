@@ -8,6 +8,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
 import com.reelix.app.R
+import com.reelix.app.ui.component.FocusAutoSelectController
 import com.reelix.app.ui.component.roundedBackground
 import com.reelix.app.ui.component.showAnchoredChoicePopup
 import com.reelix.app.ui.component.textView
@@ -22,13 +23,17 @@ internal class HomeCollectionHeader(context: Context,
     private val heading = context.textView(context.getString(R.string.theme_collection_title), 21f, Color.WHITE).apply {
         setTypeface(typeface, Typeface.BOLD)
     }
-    private val filters = HomeCollectionFilter.entries.associateWith { filter ->
-        button(context.getString(when (filter) {
-            HomeCollectionFilter.ALL -> R.string.theme_filter_all
-            HomeCollectionFilter.MOVIE -> R.string.theme_filter_movie
-            HomeCollectionFilter.SERIES -> R.string.theme_filter_series
-            HomeCollectionFilter.RECENT -> R.string.theme_recent_added
-        })) { onFilter(filter) }.apply { tag = "filter:${filter.name}" }
+    private val filters = HomeCollectionFilter.entries.associateWith { f ->
+        button(
+            label = context.getString(when (f) {
+                HomeCollectionFilter.ALL -> R.string.theme_filter_all
+                HomeCollectionFilter.MOVIE -> R.string.theme_filter_movie
+                HomeCollectionFilter.SERIES -> R.string.theme_filter_series
+                HomeCollectionFilter.RECENT -> R.string.theme_recent_added
+            }),
+            focusSwitchDelayMs = 400L,
+            isSelected = { this.filter == f },
+        ) { onFilter(f) }.apply { tag = "filter:${f.name}" }
     }
     private val sorting = button("") {
         val values = HomeCollectionSort.entries
@@ -52,14 +57,26 @@ internal class HomeCollectionHeader(context: Context,
         HomeCollectionSort.ADDED -> R.string.theme_recent_added
         HomeCollectionSort.TITLE -> R.string.theme_sort_title
     }
-    private fun button(label: String, action: () -> Unit) = context.textView(label, 11.5f, 0xFFC7C8CE.toInt()).apply {
+    private fun button(
+        label: String,
+        focusSwitchDelayMs: Long? = null,
+        isSelected: () -> Boolean = { false },
+        action: () -> Unit,
+    ) = context.textView(label, 11.5f, 0xFFC7C8CE.toInt()).apply {
         id = View.generateViewId()
         isFocusable = true
         isFocusableInTouchMode = true
         isClickable = true
         gravity = android.view.Gravity.CENTER
-        setOnClickListener { action() }
+        val autoSelect = focusSwitchDelayMs?.let { delay ->
+            FocusAutoSelectController(this, delay, isSelected, action)
+        }
+        setOnClickListener {
+            autoSelect?.cancel()
+            action()
+        }
         setOnFocusChangeListener { _, focused ->
+            autoSelect?.onFocusChanged(focused)
             if (focused) { selectedControl = this; onFocused(tag?.toString().orEmpty()) }
             style()
         }
@@ -88,10 +105,10 @@ internal class HomeCollectionHeader(context: Context,
         sorting.background = roundedBackground(Color.TRANSPARENT, (6 * scale).toInt(),
             if (sorting.isFocused) (4 * scale).toInt().coerceAtLeast(1) else 0, 0xFFFFCA6A.toInt())
     }
-    fun focusSelected(): Boolean = (selectedControl ?: filters.getValue(filter)).requestFocus()
+    fun focusSelected(): Boolean = filters.getValue(filter).requestFocus()
     fun restoreFocus(key: String?): Boolean {
-        val target = if (key == "sort") sorting else filters.entries.firstOrNull { "filter:${it.key.name}" == key }?.value
-        return (target ?: filters.getValue(filter)).requestFocus()
+        val target = if (key == "sort") sorting else filters.getValue(filter)
+        return target.requestFocus()
     }
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)

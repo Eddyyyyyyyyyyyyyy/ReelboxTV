@@ -279,7 +279,7 @@ private class SearchInputView(
 
     init {
         orientation = HORIZONTAL
-        setPadding(context.vDp(20), context.vDp(88), context.vDp(20), context.vDp(12))
+        setPadding(context.vDp(20), context.vDp(68), context.vDp(20), context.vDp(12))
 
         val left = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL

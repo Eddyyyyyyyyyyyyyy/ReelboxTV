@@ -19,10 +19,14 @@ class FilterChip(
     private val onClick: () -> Unit,
     private val onDown: (() -> Unit)? = null,
     private val onUp: (() -> Unit)? = null,
+    focusSwitchDelayMs: Long? = null,
 ) : LinearLayout(context) {
 
     private val text = context.textView(label, 13f, ViewTheme.textSecondary, Gravity.CENTER)
     private var selected = false
+    private val autoSelect = focusSwitchDelayMs?.let { delay ->
+        FocusAutoSelectController(this, delay, { selected }, onClick)
+    }
 
     init {
         orientation = HORIZONTAL
@@ -32,8 +36,14 @@ class FilterChip(
         isClickable = true
         setPadding(context.vDp(16), 0, context.vDp(16), 0)
         addView(text, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        setOnClickListener { onClick() }
-        setOnFocusChangeListener { _, _ -> style() }
+        setOnClickListener {
+            autoSelect?.cancel()
+            onClick()
+        }
+        setOnFocusChangeListener { _, focused ->
+            autoSelect?.onFocusChanged(focused)
+            style()
+        }
         setOnKeyListener { _, code, event ->
             if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
             when (code) {

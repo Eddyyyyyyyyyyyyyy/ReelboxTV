@@ -25,6 +25,12 @@ internal class HomeHistoryView(
 ) : FrameLayout(context) {
     private val vertical = PosterGridView(context, columns = initialColumns, onClick = onClick,
         onLongClick = onLongClick, onExitUp = onExitUp, onFocusedIndexChange = onFocusedIndexChange, memory = memory)
+
+    override fun setBackgroundColor(color: Int) {
+        super.setBackgroundColor(color)
+        vertical.setBackgroundColor(color)
+        vertical.grid.setBackgroundColor(color)
+    }
     private var horizontal: HorizontalGridView? = null
     private var horizontalAdapter: PosterTileAdapter? = null
     private var tiles = emptyList<PosterTile>()

@@ -87,7 +87,7 @@ class OnlineView(
                     true
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    if (event.action == KeyEvent.ACTION_DOWN) focusFirstCategory()
+                    if (event.action == KeyEvent.ACTION_DOWN) focusSelectedCategoryOrSite()
                     true
                 }
                 KeyEvent.KEYCODE_DPAD_UP -> {
@@ -134,7 +134,7 @@ class OnlineView(
     init {
         orientation = LinearLayout.VERTICAL
         setBackgroundColor(ViewTheme.backdrop)
-        setPadding(0, context.vDp(84), 0, 0)
+        setPadding(0, context.vDp(68), 0, 0)
 
         header.orientation = LinearLayout.HORIZONTAL
         header.gravity = Gravity.CENTER_VERTICAL
@@ -263,6 +263,8 @@ class OnlineView(
                     onClick = { onSelectCategory(category.id) },
                     onDown = ::focusGrid,
                     onUp = onExitTop,
+                    // 在线分类会触发网络请求，防抖 400ms 避免快速扫过时连发请求。
+                    focusSwitchDelayMs = 400L,
                 )
                 chip.id = View.generateViewId()
                 categories[category.id] = chip

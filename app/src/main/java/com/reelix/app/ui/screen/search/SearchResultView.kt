@@ -83,7 +83,7 @@ class SearchResultView(
     init {
         orientation = HORIZONTAL
         setBackgroundColor(ViewTheme.backdrop)
-        setPadding(context.vDp(48), context.vDp(96), context.vDp(48), context.vDp(24))
+        setPadding(context.vDp(48), context.vDp(68), context.vDp(48), context.vDp(24))
 
         val left = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
